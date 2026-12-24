@@ -1,0 +1,333 @@
+namespace clumps
+
+// Exact, iterative, overflow-safe Minecraft 26.4.1 `ExperienceOrb.repairPlayerItems`
+// (`minecraft:repair_with_xp`) solver.
+//
+// Matches vanilla 26.4.1 bytecode and upstream `MixinExperienceOrb.clumps$repairPlayerItems`:
+//   1. Pick a uniformly random equipped slot with `REPAIR_WITH_XP` and `damage > 0`.
+//   2. `xp_to_repair = modifyDurabilityToRepairFromXp(stack, (int)(amount * repair_ratio))`.
+//   3. `to_repair = min(xp_to_repair, damage)`.
+//   4. `damage -= to_repair`.
+//   5. If `to_repair > 0`: `consumed = (to_repair * amount) / xp_to_repair` (computed in
+//      exact `u64` so `to_repair * amount` never overflows `i32`!), `leftover = amount - consumed`.
+//      If `leftover > 0`, iterate with `amount = leftover` (zero stack recursion).
+//   6. If `to_repair == 0` while a damaged slot was selected (e.g. a `0x` custom
+//      enchantment), return `leftover = 0` matching vanilla bytecode 69..99.
+//   7. If no damaged slot exists, return `leftover = amount`.
+//
+// Note: For vanilla Mending (`data/minecraft/enchantment/mending.json`),
+// `minecraft:repair_with_xp` multiplies by `2.0` (`num = 2, den = 1`).
+
+/// One equipped item slot eligible for `minecraft:repair_with_xp` (Mending).
+@derive(Copy, Eq)
+pub struct MendingSlot {
+    /// Caller-defined equipment slot identifier (e.g. `0..=5` for hands + armor).
+    pub slot_id: u16
+    /// Current damage value (`0` = undamaged; `1..=max_damage` = damaged).
+    pub damage: i32
+    /// Maximum durability of the item (`0` for non-damageable items).
+    pub max_damage: i32
+    /// `true` when the stack carries an enchantment with `minecraft:repair_with_xp`.
+    pub has_repair_with_xp: bool
+    /// Numerator of the `repair_with_xp` durability-per-XP factor (`2` for vanilla Mending).
+    pub durability_per_xp_num: u32
+    /// Denominator of the `repair_with_xp` durability-per-XP factor (`1` for vanilla Mending).
+    pub durability_per_xp_den: u32
+    /// Optional per-item repair ratio (`IPlatformHelper.getRepairRatio`, default `1.0`).
+    pub repair_ratio: f32
+}
+
+/// Constructs a standard vanilla Mending slot (`2` durability per `1` XP, ratio `1.0`).
+@budget(max_heap_allocs: 0)
+pub fn mending_slot_vanilla(slot_id: u16, damage: i32, max_damage: i32) -> MendingSlot {
+    let md: i32 = if max_damage < 0i32 { 0i32 } else { max_damage }
+    let dmg: i32 = if damage < 0i32 { 0i32 } else if damage > md { md } else { damage }
+    MendingSlot {
+        slot_id: slot_id
+        damage: dmg
+        max_damage: md
+        has_repair_with_xp: true
+        durability_per_xp_num: 2u32
+        durability_per_xp_den: 1u32
+        repair_ratio: DEFAULT_REPAIR_RATIO
+    }
+}
+
+/// Result of running Mending repair for a single XP orb of `amount` XP.
+/// Always satisfies `consumed + leftover == max(0, amount)`.
+@derive(Copy, Eq)
+pub struct RepairOutcome {
+    /// XP consumed by repairing equipped items.
+    pub consumed: i32
+    /// Leftover XP to award to the player.
+    pub leftover: i32
+    /// Total durability points restored across all repaired slots.
+    pub durability_repaired: u64
+    /// `true` when at least one damaged `REPAIR_WITH_XP` slot still remains.
+    pub any_damaged_remaining: bool
+}
+
+/// Result of running Mending repair across `count` orbs of `value` XP each.
+/// Always satisfies `consumed + leftover == max(0, value) * count`.
+@derive(Copy, Eq)
+pub struct BatchRepairResult {
+    /// Exact 128-bit XP consumed by Mending.
+    pub consumed: XpTotal
+    /// Exact 128-bit leftover XP to award to the player.
+    pub leftover: XpTotal
+    /// Total durability points restored across all repaired slots.
+    pub durability_repaired: u64
+    /// `true` when at least one damaged `REPAIR_WITH_XP` slot still remains.
+    pub any_damaged_remaining: bool
+}
+
+@budget(max_heap_allocs: 0)
+priv fn slot_is_damaged_mending(s: MendingSlot) -> bool {
+    s.has_repair_with_xp && s.max_damage > 0i32 && s.damage > 0i32
+}
+
+/// Returns `true` when at least one slot in `slots` is damaged and has `REPAIR_WITH_XP`.
+@budget(max_heap_allocs: 0)
+pub fn has_damaged_mending_slot(slots: [MendingSlot]) -> bool {
+    let i: u64 = 0u64
+    let n: u64 = slots.len()
+    while i < n {
+        if slot_is_damaged_mending(slots[i]) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Counts damaged `REPAIR_WITH_XP` slots and returns `(count, last_matching_index)`.
+@budget(max_heap_allocs: 0)
+priv fn count_damaged_mending_slots(slots: [MendingSlot]) -> (u64, u64) {
+    let cnt: u64 = 0u64
+    let last: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = slots.len()
+    while i < n {
+        if slot_is_damaged_mending(slots[i]) {
+            cnt += 1u64
+            last = i
+        }
+        i += 1u64
+    }
+    (cnt, last)
+}
+
+/// Computes `xp_to_repair` in exact `u64` without `i32` overflow or `f32` saturation
+/// for the common `repair_ratio == 1.0` case.
+@budget(max_heap_allocs: 0)
+pub fn compute_durability_from_xp(slot: MendingSlot, amount: i32) -> u64 {
+    if amount <= 0i32 || !slot.has_repair_with_xp {
+        return 0u64
+    }
+    if slot.durability_per_xp_num == 0u32 || slot.durability_per_xp_den == 0u32 {
+        return 0u64
+    }
+    let base: u64 = if slot.repair_ratio == 1.0f32 {
+        amount.to_u64()
+    } else if !std.f32.is_finite(slot.repair_ratio) || slot.repair_ratio <= 0.0f32 {
+        return 0u64
+    } else {
+        let scaled: f64 = amount.to_f64() * slot.repair_ratio.to_f64()
+        if !std.f64.is_finite(scaled) || scaled <= 0.0f64 {
+            return 0u64
+        }
+        if scaled >= 2147483647.0f64 {
+            I32_MAX_U64
+        } else {
+            scaled.to_u64()
+        }
+    }
+    // `base <= 2^31 - 1` and `num <= 2^32 - 1`, so `base * num < 2^63` (never overflows `u64`).
+    (base * slot.durability_per_xp_num.to_u64()) / slot.durability_per_xp_den.to_u64()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn any_slot_can_progress(slots: [MendingSlot], amount: i32) -> bool {
+    let i: u64 = 0u64
+    let n: u64 = slots.len()
+    while i < n {
+        if slot_is_damaged_mending(slots[i]) && compute_durability_from_xp(slots[i], amount) > 0u64 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pick_damaged_slot(slots: [MendingSlot], damaged_count: u64, mut rng: u64) -> u64 {
+    let target: u64 = if damaged_count <= 1u64 { 0u64 } else { splitmix64_next(mut rng) % damaged_count }
+    let seen: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = slots.len()
+    while i < n {
+        if slot_is_damaged_mending(slots[i]) {
+            if seen == target {
+                return i
+            }
+            seen += 1u64
+        }
+        i += 1u64
+    }
+    0u64
+}
+
+/// Runs one iterative `ExperienceOrb.repairPlayerItems` pass for a single orb of `amount` XP.
+/// Terminates in at most `slots.len()` iterations with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn repair_slots_once(mut slots: [MendingSlot], amount: i32, mut rng: u64) -> RepairOutcome {
+    if amount <= 0i32 {
+        return RepairOutcome {
+            consumed: 0i32
+            leftover: 0i32
+            durability_repaired: 0u64
+            any_damaged_remaining: has_damaged_mending_slot(slots)
+        }
+    }
+    let rem: u64 = amount.to_u64()
+    let total_consumed: u64 = 0u64
+    let total_dur: u64 = 0u64
+    let (damaged_cnt, last_idx): (u64, u64) = count_damaged_mending_slots(slots)
+
+    while rem > 0u64 && damaged_cnt > 0u64 {
+        let idx: u64 = if damaged_cnt == 1u64 {
+            last_idx
+        } else {
+            pick_damaged_slot(slots, damaged_cnt, mut rng)
+        }
+        let s: MendingSlot = slots[idx]
+        let xp_to_repair: u64 = compute_durability_from_xp(s, rem.to_i32())
+        let dmg: u64 = s.damage.to_u64()
+        let to_repair: u64 = if xp_to_repair < dmg { xp_to_repair } else { dmg }
+        if to_repair == 0u64 {
+            // Matches vanilla bytecode 69..99: selected damaged slot with 0 repair consumes orb.
+            total_consumed += rem
+            rem = 0u64
+            break
+        }
+        let new_dmg: i32 = (dmg - to_repair).to_i32()
+        slots[idx].damage = new_dmg
+        total_dur += to_repair
+        // `to_repair <= I32_MAX` and `rem <= I32_MAX`, so product <= 4.61e18 < U64_MAX.
+        let step_consumed: u64 = (to_repair * rem) / xp_to_repair
+        total_consumed += step_consumed
+        rem -= step_consumed
+        if new_dmg == 0i32 {
+            let (nc, nl): (u64, u64) = count_damaged_mending_slots(slots)
+            damaged_cnt = nc
+            last_idx = nl
+        } else {
+            // `to_repair == xp_to_repair`, so `step_consumed == rem` and `rem == 0`.
+            break
+        }
+    }
+
+    RepairOutcome {
+        consumed: total_consumed.to_i32()
+        leftover: rem.to_i32()
+        durability_repaired: total_dur
+        any_damaged_remaining: damaged_cnt > 0u64
+    }
+}
+
+/// Runs exact Mending repair across `count` orbs of `value` XP each with zero heap allocations.
+/// Uses exact `O(1)` fast-forward once no damaged slot remains, and when only one damaged
+/// slot remains with `damage > xp_to_repair`, so even `count = I32_MAX` completes instantly.
+@budget(max_heap_allocs: 0)
+pub fn repair_slots_batch(mut slots: [MendingSlot], value: i32, count: u64, mut rng: u64) -> BatchRepairResult {
+    if value <= 0i32 || count == 0u64 {
+        return BatchRepairResult {
+            consumed: xp_zero()
+            leftover: xp_zero()
+            durability_repaired: 0u64
+            any_damaged_remaining: has_damaged_mending_slot(slots)
+        }
+    }
+    let val_u64: u64 = value.to_u64()
+    let consumed: XpTotal = xp_zero()
+    let leftover: XpTotal = xp_zero()
+    let dur_total: u64 = 0u64
+    let remaining: u64 = count
+
+    while remaining > 0u64 {
+        let (dcnt, only_idx): (u64, u64) = count_damaged_mending_slots(slots)
+        if dcnt == 0u64 {
+            let rest: XpTotal = xp_mul_u64(val_u64, remaining)
+            leftover = xp_checked_add(leftover, rest) ?? leftover
+            return BatchRepairResult {
+                consumed: consumed
+                leftover: leftover
+                durability_repaired: dur_total
+                any_damaged_remaining: false
+            }
+        }
+        // Exact O(1) fast-forward when a single damaged slot absorbs multiple whole orbs.
+        if dcnt == 1u64 {
+            let s: MendingSlot = slots[only_idx]
+            let per_orb_dur: u64 = compute_durability_from_xp(s, value)
+            if per_orb_dur == 0u64 {
+                let rest: XpTotal = xp_mul_u64(val_u64, remaining)
+                consumed = xp_checked_add(consumed, rest) ?? consumed
+                return BatchRepairResult {
+                    consumed: consumed
+                    leftover: leftover
+                    durability_repaired: dur_total
+                    any_damaged_remaining: true
+                }
+            }
+            let dmg: u64 = s.damage.to_u64()
+            if dmg >= per_orb_dur {
+                let max_full: u64 = dmg / per_orb_dur
+                let take: u64 = if max_full < remaining { max_full } else { remaining }
+                let repaired: u64 = take * per_orb_dur
+                slots[only_idx].damage = (dmg - repaired).to_i32()
+                dur_total += repaired
+                let used: XpTotal = xp_mul_u64(val_u64, take)
+                consumed = xp_checked_add(consumed, used) ?? consumed
+                remaining -= take
+                continue
+            }
+        }
+        let step: RepairOutcome = repair_slots_once(mut slots, value, mut rng)
+        consumed = xp_checked_add_u64(consumed, step.consumed.to_u64()) ?? consumed
+        leftover = xp_checked_add_u64(leftover, step.leftover.to_u64()) ?? leftover
+        dur_total += step.durability_repaired
+        remaining -= 1u64
+        if !step.any_damaged_remaining {
+            if remaining > 0u64 {
+                let rest: XpTotal = xp_mul_u64(val_u64, remaining)
+                leftover = xp_checked_add(leftover, rest) ?? leftover
+            }
+            return BatchRepairResult {
+                consumed: consumed
+                leftover: leftover
+                durability_repaired: dur_total
+                any_damaged_remaining: false
+            }
+        }
+        if step.durability_repaired == 0u64 && step.leftover == 0i32 && !any_slot_can_progress(slots, value) {
+            if remaining > 0u64 {
+                let rest: XpTotal = xp_mul_u64(val_u64, remaining)
+                consumed = xp_checked_add(consumed, rest) ?? consumed
+            }
+            return BatchRepairResult {
+                consumed: consumed
+                leftover: leftover
+                durability_repaired: dur_total
+                any_damaged_remaining: true
+            }
+        }
+    }
+
+    BatchRepairResult {
+        consumed: consumed
+        leftover: leftover
+        durability_repaired: dur_total
+        any_damaged_remaining: has_damaged_mending_slot(slots)
+    }
+}

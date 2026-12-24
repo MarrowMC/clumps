@@ -1,0 +1,419 @@
+namespace clumps
+
+// Canonical, fail-closed persistence codecs for `OrbMap`:
+//   1. `CLMP` v1 binary format (stored in per-entity `DataComponents.CUSTOM_DATA`
+//      once `GAP-CLM-04` lands):
+//        [0..4]   magic       = "CLMP" (0x43, 0x4C, 0x4D, 0x50)
+//        [4]      version     = 1
+//        [5]      flags       = 0 (reserved; non-zero rejected)
+//        [6..8]   entry_count = u16 LE (0..=MAX_BUCKETS)
+//        [8..12]  crc32c      = u32 LE (Castagnoli over [0..8] then [12..len])
+//        [12..]   entry_count * 12 bytes, strictly ascending `value`:
+//                   value: i32 LE (1..=I32_MAX)
+//                   count: u64 LE (1..=U64_MAX)
+//   2. Upstream `ClumpsConstants.CLUMPED_MAP_CODEC` JSON object format
+//      (`{"3":5,"7":2}`) for compatibility and migration testing of
+//      `ClumpsStoredValues` and legacy `clumpedMap`.
+
+/// Byte length of the fixed `CLMP` v1 header.
+pub const CLMP_HEADER_BYTES: u64 = 12u64
+
+/// Byte length of one encoded `(value: i32, count: u64)` entry.
+pub const CLMP_ENTRY_BYTES: u64 = 12u64
+
+/// Current `CLMP` binary format version.
+pub const CLMP_VERSION: u8 = 1u8
+
+/// Maximum encoded size of an inline-only (`<= 16` buckets) `OrbMap` (`204` bytes).
+pub const CLMP_INLINE_MAX_BYTES: u64 = 204u64
+
+/// Maximum encoded size of any valid `CLMP` v1 blob (`12 + 12 * 4096 = 49,164` bytes).
+pub const CLMP_MAX_BYTES: u64 = 49164u64
+
+/// Maximum accepted byte length for `decode_orb_map_json` (`128 KiB`).
+pub const CLMP_JSON_MAX_BYTES: u64 = 131072u64
+
+/// Castagnoli CRC-32C reflected polynomial.
+priv const CRC32C_POLY: u32 = 0x82F6_3B78u32
+
+/// Decode failure reason for `CLMP` v1 binary and JSON map codecs.
+@derive(Copy, Eq)
+pub enum CodecError {
+    /// Input is shorter than the minimum header length.
+    Truncated
+    /// Leading magic bytes are not `CLMP`.
+    BadMagic
+    /// Format version byte is not supported.
+    UnsupportedVersion
+    /// Reserved flag bits are non-zero.
+    BadFlags
+    /// Declared or parsed entry count exceeds `MAX_BUCKETS` (or `INLINE_BUCKETS` for inline decode).
+    TooManyEntries
+    /// Total byte length does not equal `12 + 12 * entry_count` (or exceeds `CLMP_JSON_MAX_BYTES`).
+    LengthMismatch
+    /// Castagnoli CRC-32C checksum does not match payload bytes.
+    BadChecksum
+    /// An entry has a non-positive or out-of-range XP value.
+    InvalidValue
+    /// An entry has a zero or negative orb count.
+    InvalidCount
+    /// Entries are not strictly sorted by ascending value, or a key is duplicated.
+    UnsortedOrDuplicate
+    /// Total count or total XP overflows `u64` / `XpTotal`.
+    Overflow
+    /// Malformed JSON syntax or non-integer string key.
+    MalformedJson
+}
+
+@budget(max_heap_allocs: 0)
+priv fn crc32c_feed(init: u32, data: [u8]) -> u32 {
+    let crc: u32 = init
+    let i: u64 = 0u64
+    let n: u64 = data.len()
+    while i < n {
+        crc = crc ^ data[i].to_u32()
+        let b: u32 = 0u32
+        while b < 8u32 {
+            if (crc & 1u32) != 0u32 {
+                crc = (crc >> 1u32) ^ CRC32C_POLY
+            } else {
+                crc = crc >> 1u32
+            }
+            b += 1u32
+        }
+        i += 1u64
+    }
+    crc
+}
+
+/// Computes the standard Castagnoli CRC-32C checksum of `data`.
+@budget(max_heap_allocs: 0)
+pub fn crc32c(data: [u8]) -> u32 {
+    crc32c_feed(0xFFFF_FFFFu32, data) ^ 0xFFFF_FFFFu32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clmp_checksum(buf: [u8], total_len: u64) -> u32 {
+    let c0: u32 = crc32c_feed(0xFFFF_FFFFu32, buf[0u64..8u64])
+    let c1: u32 = crc32c_feed(c0, buf[CLMP_HEADER_BYTES..total_len])
+    c1 ^ 0xFFFF_FFFFu32
+}
+
+/// Returns the exact `CLMP` v1 encoded byte length for `m`.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_encoded_len(m: OrbMap) -> u64 {
+    CLMP_HEADER_BYTES + orb_map_len(m) * CLMP_ENTRY_BYTES
+}
+
+/// Encodes `m` in canonical `CLMP` v1 format into `out` with zero heap allocations.
+/// Returns `.Some(bytes_written)`, or `.None` if `out` is too small or `m` exceeds `MAX_BUCKETS`.
+@budget(max_heap_allocs: 0)
+pub fn encode_orb_map_into(m: OrbMap, mut out: [u8]) -> Option<u64> {
+    let n: u64 = orb_map_len(m)
+    if n > MAX_BUCKETS {
+        return .None
+    }
+    let total: u64 = CLMP_HEADER_BYTES + n * CLMP_ENTRY_BYTES
+    if out.len() < total {
+        return .None
+    }
+    out[0u64] = 0x43u8 // 'C'
+    out[1u64] = 0x4Cu8 // 'L'
+    out[2u64] = 0x4Du8 // 'M'
+    out[3u64] = 0x50u8 // 'P'
+    out[4u64] = CLMP_VERSION
+    out[5u64] = 0u8
+    if !prim.write_u16_le(mut out, 6u64, n.to_u16()) { return .None }
+    if !prim.write_u32_le(mut out, 8u64, 0u32) { return .None }
+
+    let i: u64 = 0u64
+    while i < n {
+        let .Some(e) = orb_map_get(m, i) else {
+            return .None
+        }
+        if e.value <= 0i32 || e.count == 0u64 {
+            return .None
+        }
+        let off: u64 = CLMP_HEADER_BYTES + i * CLMP_ENTRY_BYTES
+        if !prim.write_u32_le(mut out, off, e.value.to_u32()) { return .None }
+        if !prim.write_u64_le(mut out, off + 4u64, e.count) { return .None }
+        i += 1u64
+    }
+    let crc: u32 = clmp_checksum(out, total)
+    if !prim.write_u32_le(mut out, 8u64, crc) { return .None }
+    .Some(total)
+}
+
+/// Encodes `m` into a newly allocated `CLMP` v1 byte vector.
+pub fn encode_orb_map(m: OrbMap) -> Vec<u8> {
+    let total: u64 = orb_map_encoded_len(m)
+    let buf: Vec<u8> = Vec.with_capacity<u8>(total)
+    let i: u64 = 0u64
+    while i < total {
+        buf.push(0u8)
+        i += 1u64
+    }
+    let sl: [u8] = buf.items.slice_mut(0u64, total)
+    let _written: Option<u64> = encode_orb_map_into(m, mut sl)
+    buf
+}
+
+@budget(max_heap_allocs: 0)
+priv fn validate_clmp_header(data: [u8], max_entries: u64) -> Result<u64, CodecError> {
+    if data.len() < CLMP_HEADER_BYTES {
+        return .Err(.Truncated)
+    }
+    if data[0u64] != 0x43u8 || data[1u64] != 0x4Cu8 || data[2u64] != 0x4Du8 || data[3u64] != 0x50u8 {
+        return .Err(.BadMagic)
+    }
+    if data[4u64] != CLMP_VERSION {
+        return .Err(.UnsupportedVersion)
+    }
+    if data[5u64] != 0u8 {
+        return .Err(.BadFlags)
+    }
+    let .Some(count_u16) = prim.read_u16_le(data, 6u64) else { return .Err(.Truncated) }
+    let count: u64 = count_u16.to_u64()
+    if count > max_entries {
+        return .Err(.TooManyEntries)
+    }
+    let expected: u64 = CLMP_HEADER_BYTES + count * CLMP_ENTRY_BYTES
+    if data.len() != expected {
+        return .Err(.LengthMismatch)
+    }
+    let .Some(stored_crc) = prim.read_u32_le(data, 8u64) else { return .Err(.Truncated) }
+    if clmp_checksum(data, expected) != stored_crc {
+        return .Err(.BadChecksum)
+    }
+    .Ok(count)
+}
+
+/// Decodes an inline-only (`<= 16` buckets) `CLMP` v1 blob with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn decode_orb_map_inline(data: [u8]) -> Result<OrbMap, CodecError> {
+    let count: u64 = match validate_clmp_header(data, INLINE_BUCKETS) {
+        .Ok(c) => c,
+        .Err(e) => return .Err(e),
+    }
+    let m: OrbMap = orb_map_new()
+    let prev: i32 = 0i32
+    let i: u64 = 0u64
+    while i < count {
+        let off: u64 = CLMP_HEADER_BYTES + i * CLMP_ENTRY_BYTES
+        let .Some(raw_v) = prim.read_u32_le(data, off) else { return .Err(.Truncated) }
+        if raw_v == 0u32 || raw_v > 0x7FFF_FFFFu32 {
+            return .Err(.InvalidValue)
+        }
+        let val: i32 = raw_v.to_i32()
+        if val <= prev {
+            return .Err(.UnsortedOrDuplicate)
+        }
+        let .Some(cnt) = prim.read_u64_le(data, off + 4u64) else { return .Err(.Truncated) }
+        if cnt == 0u64 {
+            return .Err(.InvalidCount)
+        }
+        if !orb_map_add_inline(mut m, val, cnt) {
+            return .Err(.Overflow)
+        }
+        prev = val
+        i += 1u64
+    }
+    .Ok(move m)
+}
+
+/// Strictly decodes any `CLMP` v1 blob (`0..=MAX_BUCKETS`), failing closed on any
+/// truncation, trailing bytes, bad magic/version/flags, CRC-32C mismatch, duplicate
+/// or unsorted key, non-positive value/count, or integer overflow.
+pub fn decode_orb_map(data: [u8]) -> Result<OrbMap, CodecError> {
+    let count: u64 = match validate_clmp_header(data, MAX_BUCKETS) {
+        .Ok(c) => c,
+        .Err(e) => return .Err(e),
+    }
+    let m: OrbMap = orb_map_new()
+    let prev: i32 = 0i32
+    let i: u64 = 0u64
+    while i < count {
+        let off: u64 = CLMP_HEADER_BYTES + i * CLMP_ENTRY_BYTES
+        let .Some(raw_v) = prim.read_u32_le(data, off) else { return .Err(.Truncated) }
+        if raw_v == 0u32 || raw_v > 0x7FFF_FFFFu32 {
+            return .Err(.InvalidValue)
+        }
+        let val: i32 = raw_v.to_i32()
+        if val <= prev {
+            return .Err(.UnsortedOrDuplicate)
+        }
+        let .Some(cnt) = prim.read_u64_le(data, off + 4u64) else { return .Err(.Truncated) }
+        if cnt == 0u64 {
+            return .Err(.InvalidCount)
+        }
+        if !orb_map_add(mut m, val, cnt) {
+            return .Err(.Overflow)
+        }
+        prev = val
+        i += 1u64
+    }
+    .Ok(move m)
+}
+
+/// Encodes `m` as a canonical JSON object matching upstream `ClumpsConstants.CLUMPED_MAP_CODEC`
+/// (`{"<value>":<count>,...}` with keys in strictly ascending numeric order).
+pub fn encode_orb_map_json(m: OrbMap) -> str {
+    let out: str = "{".clone()
+    let n: u64 = orb_map_len(m)
+    let i: u64 = 0u64
+    while i < n {
+        if i > 0u64 {
+            out.push(",")
+        }
+        if orb_map_get(m, i) is .Some(e) {
+            out.push("\"")
+            std.text.push_i64(mut out, e.value.to_i64())
+            out.push("\":")
+            std.text.push_u64(mut out, e.count)
+        }
+        i += 1u64
+    }
+    out.push("}")
+    out
+}
+
+@budget(max_heap_allocs: 0)
+priv fn skip_ws(data: [u8], start: u64) -> u64 {
+    let p: u64 = start
+    let n: u64 = data.len()
+    while p < n {
+        let b: u8 = data[p]
+        if b == 0x20u8 || b == 0x09u8 || b == 0x0Au8 || b == 0x0Du8 {
+            p += 1u64
+        } else {
+            break
+        }
+    }
+    p
+}
+
+@budget(max_heap_allocs: 0)
+priv fn parse_json_u64_digits(data: [u8], start: u64) -> Result<(u64, u64), CodecError> {
+    let n: u64 = data.len()
+    if start >= n {
+        return .Err(.MalformedJson)
+    }
+    let first: u8 = data[start]
+    if first < 0x30u8 || first > 0x39u8 {
+        return .Err(.MalformedJson)
+    }
+    let p: u64 = start
+    let acc: u64 = 0u64
+    while p < n {
+        let b: u8 = data[p]
+        if b < 0x30u8 || b > 0x39u8 {
+            break
+        }
+        let d: u64 = (b - 0x30u8).to_u64()
+        if acc > (U64_MAX - d) / 10u64 {
+            return .Err(.Overflow)
+        }
+        acc = acc * 10u64 + d
+        p += 1u64
+    }
+    // Reject leading zeros on multi-digit integers (e.g. "01").
+    if first == 0x30u8 && p - start > 1u64 {
+        return .Err(.MalformedJson)
+    }
+    .Ok((acc, p))
+}
+
+/// Strictly parses an upstream `ClumpsConstants.CLUMPED_MAP_CODEC` JSON object
+/// (`{"<i32>":<count>,...}`). Accepts `"0": <pos>` (produced by upstream on 0-value
+/// orbs) as 0 XP; rejects negative keys, non-positive counts, duplicate keys,
+/// non-integer keys, trailing commas, trailing bytes, and inputs over `CLMP_JSON_MAX_BYTES`.
+pub fn decode_orb_map_json(data: [u8]) -> Result<OrbMap, CodecError> {
+    let n: u64 = data.len()
+    if n > CLMP_JSON_MAX_BYTES {
+        return .Err(.LengthMismatch)
+    }
+    let p: u64 = skip_ws(data, 0u64)
+    if p >= n || data[p] != 0x7Bu8 { // '{'
+        return .Err(.MalformedJson)
+    }
+    p = skip_ws(data, p + 1u64)
+    let m: OrbMap = orb_map_new()
+    if p < n && data[p] == 0x7Du8 { // '}'
+        p = skip_ws(data, p + 1u64)
+        if p != n {
+            return .Err(.MalformedJson)
+        }
+        return .Ok(move m)
+    }
+    let seen_zero: bool = false
+    while true {
+        if p >= n || data[p] != 0x22u8 { // '"'
+            return .Err(.MalformedJson)
+        }
+        p += 1u64
+        if p < n && data[p] == 0x2Du8 { // '-'
+            return .Err(.InvalidValue)
+        }
+        let (raw_key, after_key): (u64, u64) = match parse_json_u64_digits(data, p) {
+            .Ok(pair) => pair,
+            .Err(e) => return .Err(if e == .Overflow { .InvalidValue } else { e }),
+        }
+        p = after_key
+        if p >= n || data[p] != 0x22u8 { // '"'
+            return .Err(.MalformedJson)
+        }
+        if raw_key > I32_MAX_U64 {
+            return .Err(.InvalidValue)
+        }
+        p = skip_ws(data, p + 1u64)
+        if p >= n || data[p] != 0x3Au8 { // ':'
+            return .Err(.MalformedJson)
+        }
+        p = skip_ws(data, p + 1u64)
+        if p < n && data[p] == 0x2Du8 { // '-'
+            return .Err(.InvalidCount)
+        }
+        let (cnt, after_cnt): (u64, u64) = match parse_json_u64_digits(data, p) {
+            .Ok(pair) => pair,
+            .Err(e) => return .Err(e),
+        }
+        p = after_cnt
+        if cnt == 0u64 {
+            return .Err(.InvalidCount)
+        }
+        if raw_key == 0u64 {
+            if seen_zero {
+                return .Err(.UnsortedOrDuplicate)
+            }
+            seen_zero = true
+        } else {
+            let val: i32 = raw_key.to_i32()
+            if orb_map_count_of(m, val) > 0u64 {
+                return .Err(.UnsortedOrDuplicate)
+            }
+            if orb_map_len(m) >= MAX_BUCKETS {
+                return .Err(.TooManyEntries)
+            }
+            if !orb_map_add(mut m, val, cnt) {
+                return .Err(.Overflow)
+            }
+        }
+        p = skip_ws(data, p)
+        if p >= n {
+            return .Err(.MalformedJson)
+        }
+        if data[p] == 0x2Cu8 { // ','
+            p = skip_ws(data, p + 1u64)
+            continue
+        }
+        if data[p] == 0x7Du8 { // '}'
+            p = skip_ws(data, p + 1u64)
+            if p != n {
+                return .Err(.MalformedJson)
+            }
+            return .Ok(move m)
+        }
+        return .Err(.MalformedJson)
+    }
+    .Err(.MalformedJson)
+}

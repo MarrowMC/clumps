@@ -1,0 +1,1050 @@
+namespace clumps
+
+// Clean-room, deterministic Clumps engine matching upstream
+// `com.blamejared.clumps.mixin.MixinExperienceOrb` (`26.4.1`, commit `76f39599`).
+//
+// Parameterized over `OrbBackend` and `ClumpsEvents` so every merge, spawn-merge,
+// `award`, `scanForMerges`, `playerTouch`, Mending, `ValueEvent`, `RepairEvent`,
+// `PickupXpEvent`, chunk unload/reload, `i2s` short-truncation recovery, and
+// strict XP conservation invariant runs cleanly without hacks or fake stubs.
+
+/// Maximum tracked live `ExperienceOrb` entries (matches `world_mirror.MAX_ENTITIES`).
+pub const MAX_TRACKED_ORBS: u64 = 131072u64
+
+/// Maximum `award_xp_points` chunks emitted during a single `handle_player_touch`.
+/// Any excess stays stored inside the orb (zero XP loss, bounded tick time).
+pub const MAX_AWARD_CHUNKS_PER_TOUCH: u32 = 64u32
+
+/// Maximum per-orb `ClumpsEvents.on_repair` callbacks in a single `handle_player_touch`.
+/// Unprocessed orbs remain in the orb with their original pre-`ValueEvent` value.
+pub const MAX_REPAIR_EVENT_ITERS_PER_TOUCH: u64 = 65536u64
+
+/// Maximum candidate orbs inspected per `handle_try_merge_spawn` or `handle_scan_for_merges`.
+pub const MAX_SCAN_CANDIDATES: u64 = 256u64
+
+/// Matches `net.minecraft.world.entity.Entity$RemovalReason`.
+@derive(Copy, Eq)
+pub enum RemovalReason {
+    /// Entity died (`shouldDestroy = true, shouldSave = false`).
+    Killed
+    /// Entity was discarded via merge, pickup, despawn, or `/kill` (`shouldDestroy = true`).
+    Discarded
+    /// Entity was unloaded with its chunk (`shouldSave = true`).
+    UnloadedToChunk
+    /// Entity was unloaded with a player (`shouldSave = true`).
+    UnloadedWithPlayer
+    /// Entity moved across dimensions (`shouldDestroy = false, shouldSave = false`).
+    ChangedDimension
+    /// Unknown removal reason.
+    Unknown
+}
+
+/// Snapshot of a live server-side `ExperienceOrb`.
+@derive(Copy, Eq)
+pub struct OrbSnapshot {
+    /// Live entity ID (non-zero).
+    pub orb_id: u64
+    /// Dimension identifier (`0` Overworld, `-1` Nether, `1` End, or custom).
+    pub dim: i32
+    /// `true` when `entity.isAlive()` (`!isRemoved()`).
+    pub alive: bool
+    /// Feet-center X coordinate.
+    pub x: f64
+    /// Feet-center Y coordinate.
+    pub y: f64
+    /// Feet-center Z coordinate.
+    pub z: f64
+    /// Current synced `DATA_VALUE` (`ExperienceOrb.getValue()`).
+    pub value: i32
+    /// Current vanilla `ExperienceOrb.count`.
+    pub count: i32
+    /// Current vanilla `ExperienceOrb.age` (`0..6000`).
+    pub age: i32
+    /// Current vanilla `ExperienceOrb.health` (default `5`).
+    pub health: i32
+    /// Current `Entity.tickCount`.
+    pub tick_count: i32
+}
+
+/// Snapshot of a server-side `ServerPlayer` touching an orb.
+@derive(Copy, Eq)
+pub struct PlayerSnapshot {
+    /// Server player entity ID (non-zero).
+    pub player_id: u32
+    /// Dimension identifier.
+    pub dim: i32
+    /// `true` when alive and not removed (`isAlive() && !isDeadOrDying()`).
+    pub alive: bool
+    /// Current health points (must be finite and `> 0.0` to pick up XP).
+    pub health: f32
+    /// Vanilla game mode (`marrow.GAME_MODE_*`).
+    pub game_mode: u8
+    /// Current `Player.takeXpDelay` (ignored by Clumps and reset to `0` on pickup).
+    pub take_xp_delay: i32
+}
+
+/// Outcome of `handle_merge`.
+@derive(Copy, Eq)
+pub enum MergeOutcome {
+    /// `other` was merged into `target` and discarded.
+    Merged
+    /// Invalid IDs, self-merge, dead/missing orb, or different dimension.
+    RejectedInvalid
+    /// Merging would overflow `u64` count, `XpTotal`, or exceed `MAX_BUCKETS` / `MAX_TRACKED_ORBS`.
+    RejectedCapacity
+    /// Host backend rejected a state/data/despawn write; state was rolled back cleanly.
+    RejectedBackend
+}
+
+/// Outcome of `handle_try_merge_spawn`.
+@derive(Copy, Eq)
+pub enum TryMergeOutcome {
+    /// Incoming `value` was folded into an existing alive orb (age reset to `0`).
+    Merged {
+        /// Entity ID of the orb that absorbed the incoming XP.
+        target_id: u64
+    }
+    /// No alive compatible orb in `AABB.ofSize(pos, 1.0, 1.0, 1.0)` could absorb it.
+    NotMerged
+}
+
+/// Outcome of `handle_track_start`.
+@derive(Copy, Eq)
+pub struct TrackStartOutcome {
+    /// `true` when a valid `CLMP` v1 blob was loaded from entity persistent data.
+    pub loaded_from_data: bool
+    /// `true` when entity persistent data existed but failed `CLMP` validation.
+    pub corrupt_data: bool
+    /// `true` when `DATA_VALUE` or `count` was rewritten (e.g. after vanilla `i2s` truncation).
+    pub restored_display: bool
+    /// Resolved orb summary after loading.
+    pub resolved: ResolvedOrb
+}
+
+/// One Mending-eligible `(value, count)` bucket in a ring-native `PickupPlan`.
+@derive(Copy, Eq)
+pub struct AbsorbBucket {
+    /// Positive post-`ValueEvent` per-orb XP value.
+    pub value: i32
+    /// Positive count of orbs to run through `REPAIR_WITH_XP`.
+    pub count: u64
+}
+
+/// Ring-native pickup execution plan ready for `WorldWrite.player_absorb_xp_batch` (`GAP-CLM-03`).
+pub struct PickupPlan {
+    /// Buckets that must pass through vanilla `REPAIR_WITH_XP` Mending before awarding leftover XP.
+    pub mending_buckets: Vec<AbsorbBucket>
+    /// Leftover XP already processed by a `RepairEvent` listener (skips vanilla Mending).
+    pub direct_xp: XpTotal
+    /// XP consumed directly by `RepairEvent` listeners.
+    pub repair_event_consumed: XpTotal
+    /// XP added by `ValueEvent` listeners (when `actual_value > orig_value`).
+    pub value_event_added: XpTotal
+    /// XP removed by `ValueEvent` listeners (when `actual_value < orig_value`).
+    pub value_event_removed: XpTotal
+    /// Unprocessed buckets (original pre-`ValueEvent` values) deferred past `MAX_REPAIR_EVENT_ITERS_PER_TOUCH`.
+    pub deferred: OrbMap
+}
+
+/// Status discriminant for `PickupOutcome`.
+@derive(Copy, Eq)
+pub enum PickupStatus {
+    /// Entire orb was consumed and discarded.
+    Collected
+    /// Part of the orb was consumed; exact remainder stays in the live orb.
+    Partial
+    /// Vetoed by a `ClumpsEvents.on_pickup_xp` listener; orb untouched.
+    Cancelled
+    /// Ignored because orb or player was missing, dead, spectator, or in another dimension.
+    Ignored
+}
+
+/// Detailed result of `handle_player_touch`.
+@derive(Copy, Eq)
+pub struct PickupOutcome {
+    /// High-level pickup status.
+    pub status: PickupStatus
+    /// `true` when the host hook must cancel vanilla `ExperienceOrb.playerTouch`.
+    pub cancel_vanilla: bool
+    /// Exact XP accepted by `OrbBackend.award_xp_points`.
+    pub xp_awarded: XpTotal
+    /// Exact XP consumed by vanilla Mending (`REPAIR_WITH_XP`).
+    pub xp_consumed_mending: XpTotal
+    /// Exact XP consumed by custom `ClumpsEvents.on_repair` listeners.
+    pub xp_consumed_repair_event: XpTotal
+    /// Exact XP added by `ClumpsEvents.on_value` listeners.
+    pub value_event_added: XpTotal
+    /// Exact XP removed by `ClumpsEvents.on_value` listeners.
+    pub value_event_removed: XpTotal
+    /// Exact XP left inside the orb (zero when `status == .Collected`).
+    pub xp_remaining: XpTotal
+    /// Total durability points repaired by Mending during this touch.
+    pub durability_repaired: u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pickup_outcome_empty(status: PickupStatus, cancel_vanilla: bool, remaining: XpTotal) -> PickupOutcome {
+    PickupOutcome {
+        status: status
+        cancel_vanilla: cancel_vanilla
+        xp_awarded: xp_zero()
+        xp_consumed_mending: xp_zero()
+        xp_consumed_repair_event: xp_zero()
+        value_event_added: xp_zero()
+        value_event_removed: xp_zero()
+        xp_remaining: remaining
+        durability_repaired: 0u64
+    }
+}
+
+/// Host abstraction mapping 1-to-1 onto the Marrow `GAP-CLM-01..04` primitives.
+pub shareable service OrbBackend {
+    /// Returns the current snapshot of `player_id`, or `.None` if absent.
+    fn player_snapshot(player_id: u32) -> Option<PlayerSnapshot>
+    /// Returns the current snapshot of `orb_id`, or `.None` if absent.
+    fn orb_snapshot(orb_id: u64) -> Option<OrbSnapshot>
+    /// Updates synced `DATA_VALUE`, `count`, and `age` on `orb_id`.
+    fn set_orb_state(orb_id: u64, value: i32, count: i32, age: i32) -> bool
+    /// Reads mod-scoped persistent `CLMP` bytes for `orb_id` into `out`.
+    /// Returns total byte length (`>= 0`), `-1` if absent, or `<= -2` on error.
+    fn get_orb_data(orb_id: u64, mut out: [u8]) -> i64
+    /// Writes mod-scoped persistent `CLMP` bytes for `orb_id` (empty removes the key).
+    fn set_orb_data(orb_id: u64, data: [u8]) -> bool
+    /// Discards `orb_id` (`Entity.discard()`).
+    fn despawn_orb(orb_id: u64) -> bool
+    /// Spawns a fresh `ExperienceOrb` with `value` at `(x, y, z)` in `dim`.
+    fn spawn_orb(dim: i32, x: f64, y: f64, z: f64, value: i32) -> Option<u64>
+    /// Sets `ServerPlayer.takeXpDelay`.
+    fn set_player_xp_delay(player_id: u32, ticks: i32) -> bool
+    /// Calls `ServerPlayer.take(orb, amount)` (must run before `despawn_orb`).
+    fn player_take_orb(player_id: u32, orb_id: u64, amount: i32) -> bool
+    /// Runs `REPAIR_WITH_XP` across `count` orbs of `value` XP each.
+    fn repair_player_items_batch(player_id: u32, value: i32, count: u64) -> BatchRepairResult
+    /// Awards up to `amount` (`1..=I32_MAX`) XP points (and matching score via
+    /// `giveExperiencePoints`), returning exact points accepted (`0..=amount`).
+    fn award_xp_points(player_id: u32, amount: i32) -> i32
+    /// Writes up to `out.len()` alive `ExperienceOrb` IDs in `dim` overlapping `area`.
+    fn query_orbs_in_box(dim: i32, area: Aabb, mut out: [u64]) -> u64
+}
+
+/// One cached `ExperienceOrb` entry inside `OrbStore`.
+pub struct TrackedOrb {
+    /// Live entity ID.
+    pub orb_id: u64
+    /// Dimension identifier.
+    pub dim: i32
+    /// Exact multi-value `(value -> count)` map.
+    pub map: OrbMap
+    /// `true` if a persistent data write still needs to be flushed.
+    pub dirty: bool
+}
+
+/// Dense, `O(1)`-indexed, bounded in-memory cache of tracked `ExperienceOrb` maps.
+pub struct OrbStore {
+    /// Dense array of tracked orbs (maintained with swap-remove).
+    priv entries: Vec<TrackedOrb>
+    /// Maps `orb_id -> index` inside `entries`.
+    priv index: Map<u64, u64>
+    /// Count of entries whose `dirty` flag is `true`.
+    priv dirty_count: u64
+}
+
+/// Creates an empty `OrbStore`.
+pub fn orb_store_new() -> OrbStore {
+    OrbStore {
+        entries: Vec.new<TrackedOrb>()
+        index: Map.new<u64, u64>()
+        dirty_count: 0u64
+    }
+}
+
+/// Clears all tracked orbs (called on world load and shutdown).
+pub fn orb_store_clear(mut store: OrbStore) {
+    store.entries.clear()
+    store.index = Map.new<u64, u64>()
+    store.dirty_count = 0u64
+}
+
+/// Returns the number of currently tracked orbs.
+@budget(max_heap_allocs: 0)
+pub fn orb_store_len(store: OrbStore) -> u64 {
+    store.entries.len()
+}
+
+/// Returns the number of tracked orbs with unflushed `dirty` persistent data.
+@budget(max_heap_allocs: 0)
+pub fn orb_store_dirty_count(store: OrbStore) -> u64 {
+    store.dirty_count
+}
+
+/// Returns `true` when `orb_id` is currently tracked in `store`.
+@budget(max_heap_allocs: 0)
+pub fn orb_store_contains(store: OrbStore, orb_id: u64) -> bool {
+    store.index.contains(orb_id)
+}
+
+/// Returns a cloned copy of `orb_id`'s cached `OrbMap`, or `.None` if untracked.
+pub fn orb_store_get_clone(store: OrbStore, orb_id: u64) -> Option<OrbMap> {
+    let .Some(idx) = store.index.lookup(orb_id) else {
+        return .None
+    }
+    .Some(orb_map_clone(store.entries[idx].map))
+}
+
+/// Returns the exact cached `XpTotal` for `orb_id`, or `.None` if untracked.
+@budget(max_heap_allocs: 0)
+pub fn orb_store_total_xp_of(store: OrbStore, orb_id: u64) -> Option<XpTotal> {
+    let .Some(idx) = store.index.lookup(orb_id) else {
+        return .None
+    }
+    .Some(orb_map_total_xp(store.entries[idx].map))
+}
+
+/// Returns the exact sum of `total_xp` across all tracked orbs in `store`.
+@budget(max_heap_allocs: 0)
+pub fn orb_store_sum_xp(store: OrbStore) -> Option<XpTotal> {
+    let acc: XpTotal = xp_zero()
+    let i: u64 = 0u64
+    let n: u64 = store.entries.len()
+    while i < n {
+        let .Some(next) = xp_checked_add(acc, orb_map_total_xp(store.entries[i].map)) else {
+            return .None
+        }
+        acc = next
+        i += 1u64
+    }
+    .Some(acc)
+}
+
+/// Inserts or replaces `orb_id` in `store`. Returns `false` if `orb_id == 0` or full.
+pub fn orb_store_put(mut store: OrbStore, orb_id: u64, dim: i32, move map: OrbMap, dirty: bool) -> bool {
+    if orb_id == 0u64 {
+        return false
+    }
+    if store.index.lookup(orb_id) is .Some(idx) {
+        let was_dirty: bool = store.entries[idx].dirty
+        if was_dirty && !dirty {
+            store.dirty_count -= 1u64
+        } else if !was_dirty && dirty {
+            store.dirty_count += 1u64
+        }
+        store.entries[idx].dim = dim
+        store.entries[idx].map = move map
+        store.entries[idx].dirty = dirty
+        return true
+    }
+    if store.entries.len() >= MAX_TRACKED_ORBS {
+        return false
+    }
+    let idx: u64 = store.entries.len()
+    store.entries.push(TrackedOrb {
+        orb_id: orb_id
+        dim: dim
+        map: move map
+        dirty: dirty
+    })
+    store.index.insert(orb_id, idx)
+    if dirty {
+        store.dirty_count += 1u64
+    }
+    true
+}
+
+/// Removes `orb_id` from `store` in `O(1)` using swap-remove. Returns `true` if removed.
+pub fn orb_store_remove(mut store: OrbStore, orb_id: u64) -> bool {
+    let .Some(idx) = store.index.remove(orb_id) else {
+        return false
+    }
+    if store.entries[idx].dirty {
+        store.dirty_count -= 1u64
+    }
+    let last: u64 = store.entries.len() - 1u64
+    let popped: TrackedOrb = match (try store.entries.pop()) {
+        .Ok(v) => v,
+        .Err(_) => return false,
+    }
+    if idx < last {
+        let moved_id: u64 = popped.orb_id
+        store.entries[idx] = move popped
+        store.index.insert(moved_id, idx)
+    }
+    true
+}
+
+/// Returns `true` if `player` is eligible to pick up an `ExperienceOrb` in `orb_dim`.
+@budget(max_heap_allocs: 0)
+pub fn can_player_pickup(player: PlayerSnapshot, orb_dim: i32) -> bool {
+    player.player_id != 0u32
+        && player.alive
+        && std.f32.is_finite(player.health)
+        && player.health > 0.0f32
+        && player.game_mode != marrow.GAME_MODE_SPECTATOR
+        && player.dim == orb_dim
+}
+
+/// Clumps `canMerge(ExperienceOrb other)` predicate (ignores `id % 40` and `value` equality).
+@budget(max_heap_allocs: 0)
+pub fn can_merge_orbs(self_orb: OrbSnapshot, other: OrbSnapshot) -> bool {
+    self_orb.orb_id != 0u64
+        && other.orb_id != 0u64
+        && self_orb.orb_id != other.orb_id
+        && self_orb.alive
+        && other.alive
+        && self_orb.dim == other.dim
+}
+
+/// Clumps `canMerge(ExperienceOrb orb, int id, int value)` predicate (ignores `id` and `value`).
+@budget(max_heap_allocs: 0)
+pub fn can_merge_spawn(orb: OrbSnapshot, dim: i32) -> bool {
+    orb.orb_id != 0u64 && orb.alive && orb.dim == dim
+}
+
+/// Persists `map` onto `orb_id` via `OrbBackend.set_orb_data` (zero-alloc when inline).
+priv fn persist_orb_map(orb_id: u64, map: OrbMap) -> bool needs { OrbBackend } {
+    if !orb_map_is_spilled(map) {
+        let buf: [u8; 204] = [0u8; 204]
+        let .Some(n) = encode_orb_map_into(map, mut buf) else {
+            return false
+        }
+        return OrbBackend.set_orb_data(orb_id, buf[0u64..n])
+    }
+    let bytes: Vec<u8> = encode_orb_map(map)
+    OrbBackend.set_orb_data(orb_id, bytes.view_of())
+}
+
+/// Loads `orb_id`'s `OrbMap` from `OrbBackend.get_orb_data`, falling back to vanilla
+/// `(snap.value, snap.count)` when absent or corrupt. Returns `(map, loaded, corrupt)`.
+priv fn load_orb_map_from_backend(snap: OrbSnapshot) -> (OrbMap, bool, bool) needs { OrbBackend } {
+    let small: [u8; 204] = [0u8; 204]
+    let rc: i64 = OrbBackend.get_orb_data(snap.orb_id, mut small)
+    if rc == -1i64 {
+        return (orb_map_from_vanilla(snap.value, snap.count), false, false)
+    }
+    if rc < 0i64 {
+        return (orb_map_from_vanilla(snap.value, snap.count), false, true)
+    }
+    let total: u64 = rc.to_u64()
+    if total <= CLMP_INLINE_MAX_BYTES {
+        match decode_orb_map_inline(small[0u64..total]) {
+            .Ok(m) => return (move m, true, false),
+            .Err(_) => return (orb_map_from_vanilla(snap.value, snap.count), false, true),
+        }
+    }
+    if total > CLMP_MAX_BYTES {
+        return (orb_map_from_vanilla(snap.value, snap.count), false, true)
+    }
+    let big: Vec<u8> = Vec.with_capacity<u8>(total)
+    let i: u64 = 0u64
+    while i < total {
+        big.push(0u8)
+        i += 1u64
+    }
+    let sl: [u8] = big.items.slice_mut(0u64, total)
+    let rc2: i64 = OrbBackend.get_orb_data(snap.orb_id, mut sl)
+    if rc2 != rc {
+        return (orb_map_from_vanilla(snap.value, snap.count), false, true)
+    }
+    match decode_orb_map(big.view_of()) {
+        .Ok(m) => (move m, true, false),
+        .Err(_) => (orb_map_from_vanilla(snap.value, snap.count), false, true),
+    }
+}
+
+priv fn resolve_or_load_map(store: OrbStore, snap: OrbSnapshot) -> (OrbMap, bool) needs { OrbBackend } {
+    if orb_store_get_clone(store, snap.orb_id) is .Some(m) {
+        return (move m, true)
+    }
+    let (m, loaded, _corrupt): (OrbMap, bool, bool) = load_orb_map_from_backend(snap)
+    (move m, loaded)
+}
+
+/// Handles an `ExperienceOrb` entering server tracking (fresh spawn or chunk/world reload).
+/// Restores `DATA_VALUE` and `count` if vanilla's `i2s` `Value` short truncated a large clump.
+pub fn handle_track_start(mut store: OrbStore, snap: OrbSnapshot) -> TrackStartOutcome needs { OrbBackend } {
+    if snap.orb_id == 0u64 || !snap.alive {
+        let empty: OrbMap = orb_map_new()
+        return TrackStartOutcome {
+            loaded_from_data: false
+            corrupt_data: false
+            restored_display: false
+            resolved: orb_map_resolve(empty)
+        }
+    }
+    let (m, loaded, corrupt): (OrbMap, bool, bool) = load_orb_map_from_backend(snap)
+    let res: ResolvedOrb = orb_map_resolve(m)
+    let restored: bool = false
+    if loaded && (snap.value != res.display_value || snap.count != res.display_count) {
+        restored = OrbBackend.set_orb_state(snap.orb_id, res.display_value, res.display_count, snap.age)
+    }
+    if loaded {
+        let _ok: bool = orb_store_put(mut store, snap.orb_id, snap.dim, move m, false)
+    } else if snap.value > 32767i32 && snap.count > 0i32 {
+        // Protect un-merged orbs above signed 16-bit max from vanilla's `i2s` `Value` truncation on save.
+        let saved: bool = persist_orb_map(snap.orb_id, m)
+        let _ok: bool = orb_store_put(mut store, snap.orb_id, snap.dim, move m, !saved)
+    } else {
+        // Keep un-clumped single vanilla orbs out of the cache until they merge (zero overhead).
+        let _removed: bool = orb_store_remove(mut store, snap.orb_id)
+    }
+    TrackStartOutcome {
+        loaded_from_data: loaded
+        corrupt_data: corrupt
+        restored_display: restored
+        resolved: res
+    }
+}
+
+/// Handles an `ExperienceOrb` leaving server tracking, flushing dirty data on chunk unload
+/// and evicting the entry from `store` so memory never leaks.
+pub fn handle_track_end(mut store: OrbStore, orb_id: u64, reason: RemovalReason) -> bool needs { OrbBackend } {
+    let flushed: bool = true
+    if reason == .UnloadedToChunk || reason == .UnloadedWithPlayer || reason == .ChangedDimension {
+        if store.index.lookup(orb_id) is .Some(idx) {
+            if store.entries[idx].dirty {
+                flushed = persist_orb_map(orb_id, store.entries[idx].map)
+            }
+        }
+    }
+    let _removed: bool = orb_store_remove(mut store, orb_id)
+    flushed
+}
+
+/// Flushes any tracked orbs whose `dirty` flag is still set (e.g. during `on_world_save`).
+/// Returns the number of entries that could not be flushed (`0` on full success).
+pub fn flush_dirty_orbs(mut store: OrbStore) -> u64 needs { OrbBackend } {
+    let failed: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = store.entries.len()
+    while i < n {
+        if store.entries[i].dirty {
+            let id: u64 = store.entries[i].orb_id
+            if persist_orb_map(id, store.entries[i].map) {
+                store.entries[i].dirty = false
+                store.dirty_count -= 1u64
+            } else {
+                failed += 1u64
+            }
+        }
+        i += 1u64
+    }
+    failed
+}
+
+/// Atomically merges `other_id` into `target_id` (matching `MixinExperienceOrb.merge`,
+/// fixing upstream's stale pre-merge `count` and `i32` overflow bugs).
+pub fn handle_merge(mut store: OrbStore, target_id: u64, other_id: u64) -> MergeOutcome needs { OrbBackend } {
+    if target_id == 0u64 || other_id == 0u64 || target_id == other_id {
+        return .RejectedInvalid
+    }
+    let .Some(target) = OrbBackend.orb_snapshot(target_id) else {
+        return .RejectedInvalid
+    }
+    let .Some(other) = OrbBackend.orb_snapshot(other_id) else {
+        return .RejectedInvalid
+    }
+    if !can_merge_orbs(target, other) {
+        return .RejectedInvalid
+    }
+    if !orb_store_contains(store, target_id) && orb_store_len(store) >= MAX_TRACKED_ORBS {
+        return .RejectedCapacity
+    }
+    let (prev_target_map, had_target_data): (OrbMap, bool) = resolve_or_load_map(store, target)
+    let (other_map, _had_other_data): (OrbMap, bool) = resolve_or_load_map(store, other)
+    if !orb_map_can_merge(prev_target_map, other_map) {
+        return .RejectedCapacity
+    }
+    let merged: OrbMap = orb_map_clone(prev_target_map)
+    if !orb_map_merge(mut merged, other_map) {
+        return .RejectedCapacity
+    }
+    let res: ResolvedOrb = orb_map_resolve(merged)
+    let new_age: i32 = merge_orb_age(target.age, other.age)
+
+    if !persist_orb_map(target_id, merged) {
+        return .RejectedBackend
+    }
+    if !OrbBackend.set_orb_state(target_id, res.display_value, res.display_count, new_age) {
+        if had_target_data {
+            let _rb: bool = persist_orb_map(target_id, prev_target_map)
+        } else {
+            let empty: [u8; 0] = []
+            let _rb: bool = OrbBackend.set_orb_data(target_id, empty)
+        }
+        return .RejectedBackend
+    }
+    if !OrbBackend.despawn_orb(other_id) {
+        let _rbs: bool = OrbBackend.set_orb_state(target_id, target.value, target.count, target.age)
+        if had_target_data {
+            let _rbd: bool = persist_orb_map(target_id, prev_target_map)
+        } else {
+            let empty: [u8; 0] = []
+            let _rbd: bool = OrbBackend.set_orb_data(target_id, empty)
+        }
+        return .RejectedBackend
+    }
+    let _put: bool = orb_store_put(mut store, target_id, target.dim, move merged, false)
+    let _rem: bool = orb_store_remove(mut store, other_id)
+    .Merged
+}
+
+/// Runs `ExperienceOrb.scanForMerges()` for `orb_id` over `getBoundingBox().inflate(0.5)`.
+/// Returns the number of neighbor orbs merged into `orb_id`.
+pub fn handle_scan_for_merges(mut store: OrbStore, orb_id: u64) -> u64 needs { OrbBackend } {
+    let .Some(self_orb) = OrbBackend.orb_snapshot(orb_id) else {
+        return 0u64
+    }
+    if !self_orb.alive {
+        return 0u64
+    }
+    let area: Aabb = orb_scan_box(orb_bounding_box(self_orb.x, self_orb.y, self_orb.z))
+    if !aabb_is_valid(area) {
+        return 0u64
+    }
+    let ids: [u64; 256] = [0u64; 256]
+    let found: u64 = OrbBackend.query_orbs_in_box(self_orb.dim, area, mut ids)
+    let n: u64 = if found < MAX_SCAN_CANDIDATES { found } else { MAX_SCAN_CANDIDATES }
+    let merged_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let cid: u64 = ids[i]
+        if cid != 0u64 && cid != orb_id {
+            if handle_merge(mut store, orb_id, cid) == .Merged {
+                merged_count += 1u64
+            }
+        }
+        i += 1u64
+    }
+    merged_count
+}
+
+/// Tries to fold `count` newly spawned orbs of `value` XP into a specific alive `target_id`
+/// (resetting `age = 0`, matching `MixinExperienceOrb.tryMergeToExisting`).
+pub fn handle_try_merge_into(mut store: OrbStore, target_id: u64, dim: i32, value: i32, count: u64) -> bool needs { OrbBackend } {
+    if target_id == 0u64 || value <= 0i32 || count == 0u64 {
+        return false
+    }
+    let .Some(target) = OrbBackend.orb_snapshot(target_id) else {
+        return false
+    }
+    if !can_merge_spawn(target, dim) {
+        return false
+    }
+    if !orb_store_contains(store, target_id) && orb_store_len(store) >= MAX_TRACKED_ORBS {
+        return false
+    }
+    let (prev_map, had_data): (OrbMap, bool) = resolve_or_load_map(store, target)
+    if !orb_map_can_add(prev_map, value, count) {
+        return false
+    }
+    let next_map: OrbMap = orb_map_clone(prev_map)
+    if !orb_map_add(mut next_map, value, count) {
+        return false
+    }
+    let res: ResolvedOrb = orb_map_resolve(next_map)
+    if !persist_orb_map(target_id, next_map) {
+        return false
+    }
+    if !OrbBackend.set_orb_state(target_id, res.display_value, res.display_count, 0i32) {
+        if had_data {
+            let _rb: bool = persist_orb_map(target_id, prev_map)
+        } else {
+            let empty: [u8; 0] = []
+            let _rb: bool = OrbBackend.set_orb_data(target_id, empty)
+        }
+        return false
+    }
+    let _put: bool = orb_store_put(mut store, target_id, target.dim, move next_map, false)
+    true
+}
+
+/// Matches `MixinExperienceOrb.tryMergeToExisting(ServerLevel, Vec3, int)`: searches
+/// `AABB.ofSize(pos, 1.0, 1.0, 1.0)` for the first alive `ExperienceOrb` that can absorb
+/// `value` (ignoring `id % 40` and `value` equality) and resets its `age` to `0`.
+pub fn handle_try_merge_spawn(mut store: OrbStore, dim: i32, x: f64, y: f64, z: f64, value: i32) -> TryMergeOutcome needs { OrbBackend } {
+    if value <= 0i32 {
+        return .NotMerged
+    }
+    let area: Aabb = orb_spawn_merge_box(x, y, z)
+    if !aabb_is_valid(area) {
+        return .NotMerged
+    }
+    let ids: [u64; 256] = [0u64; 256]
+    let found: u64 = OrbBackend.query_orbs_in_box(dim, area, mut ids)
+    let n: u64 = if found < MAX_SCAN_CANDIDATES { found } else { MAX_SCAN_CANDIDATES }
+    let i: u64 = 0u64
+    while i < n {
+        let cid: u64 = ids[i]
+        if handle_try_merge_into(mut store, cid, dim, value, 1u64) {
+            return .Merged { target_id: cid }
+        }
+        i += 1u64
+    }
+    .NotMerged
+}
+
+/// Matches vanilla `ExperienceOrb.award` / `awardWithDirection` with Clumps active:
+/// splits `amount` using `experience_split_value` (folding repeated `2477` tiers in `O(1)`
+/// once an orb exists) and merges into any alive orb inside `AABB.ofSize(pos, 1.0, 1.0, 1.0)`.
+/// Returns the number of new `ExperienceOrb` entities spawned.
+pub fn handle_award(mut store: OrbStore, dim: i32, x: f64, y: f64, z: f64, amount: i32) -> u64 needs { OrbBackend } {
+    if amount <= 0i32 || !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(z) {
+        return 0u64
+    }
+    let rem: i32 = amount
+    let spawned: u64 = 0u64
+    let anchor_id: u64 = 0u64
+    while rem > 0i32 {
+        let split: i32 = experience_split_value(rem)
+        let batch: u64 = (rem / split).to_u64()
+        rem = rem % split
+        let left: u64 = batch
+        if anchor_id != 0u64 && handle_try_merge_into(mut store, anchor_id, dim, split, left) {
+            continue
+        }
+        match handle_try_merge_spawn(mut store, dim, x, y, z, split) {
+            .Merged { target_id } => {
+                anchor_id = target_id
+                left -= 1u64
+                if left > 0u64 && handle_try_merge_into(mut store, target_id, dim, split, left) {
+                    left = 0u64
+                }
+            },
+            .NotMerged => {},
+        }
+        while left > 0u64 {
+            let .Some(new_id) = OrbBackend.spawn_orb(dim, x, y, z, split) else {
+                return spawned
+            }
+            spawned += 1u64
+            anchor_id = new_id
+            left -= 1u64
+            if left > 0u64 && handle_try_merge_into(mut store, new_id, dim, split, left) {
+                left = 0u64
+            }
+        }
+    }
+    spawned
+}
+
+@budget(max_heap_allocs: 0)
+priv fn record_value_delta(
+    orig: i32,
+    actual: i32,
+    processed: u64,
+    mut added: XpTotal,
+    mut removed: XpTotal,
+) {
+    if processed == 0u64 || orig == actual {
+        return
+    }
+    if actual > orig {
+        let diff: u64 = (actual - orig).to_u64()
+        let d: XpTotal = xp_mul_u64(diff, processed)
+        added = xp_checked_add(added, d) ?? added
+    } else {
+        let diff: u64 = (orig - actual).to_u64()
+        let d: XpTotal = xp_mul_u64(diff, processed)
+        removed = xp_checked_add(removed, d) ?? removed
+    }
+}
+
+priv fn push_absorb_bucket(mut buckets: Vec<AbsorbBucket>, value: i32, count: u64) {
+    if value <= 0i32 || count == 0u64 {
+        return
+    }
+    let n: u64 = buckets.len()
+    if n > 0u64 && buckets[n - 1u64].value == value {
+        if u64_checked_add(buckets[n - 1u64].count, count) is .Some(sum) {
+            buckets[n - 1u64].count = sum
+            return
+        }
+    }
+    buckets.push(AbsorbBucket { value: value, count: count })
+}
+
+/// Evaluates `ValueEvent` (once per distinct bucket) and optional `RepairEvent` (per orb)
+/// to produce a ring-native `PickupPlan` for `GAP-CLM-03` (`player_absorb_xp_batch`).
+pub fn build_pickup_plan(player_id: u32, map: OrbMap) -> PickupPlan needs { ClumpsEvents } {
+    let buckets: Vec<AbsorbBucket> = Vec.with_capacity<AbsorbBucket>(orb_map_len(map))
+    let direct_xp: XpTotal = xp_zero()
+    let repair_ev_consumed: XpTotal = xp_zero()
+    let val_added: XpTotal = xp_zero()
+    let val_removed: XpTotal = xp_zero()
+    let deferred: OrbMap = orb_map_new()
+    let repair_iters: u64 = 0u64
+    let n: u64 = orb_map_len(map)
+    let i: u64 = 0u64
+
+    while i < n {
+        let .Some(entry) = orb_map_get(map, i) else {
+            break
+        }
+        i += 1u64
+        if repair_iters >= MAX_REPAIR_EVENT_ITERS_PER_TOUCH && ClumpsEvents.has_repair_listener() {
+            let _ok: bool = orb_map_add(mut deferred, entry.value, entry.count)
+            continue
+        }
+        let raw_actual: i32 = ClumpsEvents.on_value(value_event_new(player_id, entry.value))
+        let actual: i32 = if raw_actual < 0i32 { 0i32 } else { raw_actual }
+        if actual == 0i32 {
+            record_value_delta(entry.value, 0i32, entry.count, mut val_added, mut val_removed)
+            continue
+        }
+        let processed: u64 = 0u64
+        let pending_mending: u64 = 0u64
+        while processed < entry.count {
+            if !ClumpsEvents.has_repair_listener() {
+                let rest: u64 = entry.count - processed
+                pending_mending += rest
+                processed = entry.count
+                break
+            }
+            if repair_iters >= MAX_REPAIR_EVENT_ITERS_PER_TOUCH {
+                let rem_cnt: u64 = entry.count - processed
+                let _ok: bool = orb_map_add(mut deferred, entry.value, rem_cnt)
+                break
+            }
+            repair_iters += 1u64
+            let raw_left: i32 = ClumpsEvents.on_repair(repair_event_new(player_id, actual))
+            let left: i32 = if raw_left < 0i32 {
+                0i32
+            } else if raw_left > actual {
+                actual
+            } else {
+                raw_left
+            }
+            if left == actual {
+                pending_mending += 1u64
+            } else {
+                let used: u64 = (actual - left).to_u64()
+                repair_ev_consumed = xp_checked_add_u64(repair_ev_consumed, used) ?? repair_ev_consumed
+                if left > 0i32 {
+                    direct_xp = xp_checked_add_u64(direct_xp, left.to_u64()) ?? direct_xp
+                }
+            }
+            processed += 1u64
+        }
+        if pending_mending > 0u64 {
+            push_absorb_bucket(mut buckets, actual, pending_mending)
+        }
+        record_value_delta(entry.value, actual, processed, mut val_added, mut val_removed)
+    }
+
+    PickupPlan {
+        mending_buckets: move buckets
+        direct_xp: direct_xp
+        repair_event_consumed: repair_ev_consumed
+        value_event_added: val_added
+        value_event_removed: val_removed
+        deferred: move deferred
+    }
+}
+
+/// Handles `ExperienceOrb.playerTouch(ServerPlayer)` with exact Clumps semantics:
+///   - Rejects dead, spectator, missing, or wrong-dimension players and dead/already-taken orbs.
+///   - Fires `ClumpsEvents.on_pickup_xp` (cancels cleanly without modifying the orb).
+///   - Resets `takeXpDelay = 0` (no 2-tick pickup stall).
+///   - Fires `ValueEvent` once per distinct bucket, then `RepairEvent` (when active) and
+///     Mending (`REPAIR_WITH_XP`) with `O(1)` fast-forward once no damaged gear remains.
+///   - Awards remaining XP in `<= I32_MAX` chunks (never wrapping `i32`).
+///   - Calls `player_take_orb(player_id, orb_id, 1)` strictly BEFORE `despawn_orb(orb_id)`.
+///   - Retains any unaccepted/deferred XP inside the live orb so zero XP is ever voided.
+pub fn handle_player_touch(mut store: OrbStore, orb_id: u64, player_id: u32) -> PickupOutcome needs { OrbBackend, ClumpsEvents } {
+    if orb_id == 0u64 || player_id == 0u32 {
+        return pickup_outcome_empty(.Ignored, false, xp_zero())
+    }
+    let .Some(orb) = OrbBackend.orb_snapshot(orb_id) else {
+        let _rem: bool = orb_store_remove(mut store, orb_id)
+        return pickup_outcome_empty(.Ignored, true, xp_zero())
+    }
+    if !orb.alive {
+        let _rem: bool = orb_store_remove(mut store, orb_id)
+        return pickup_outcome_empty(.Ignored, true, xp_zero())
+    }
+    let .Some(player) = OrbBackend.player_snapshot(player_id) else {
+        return pickup_outcome_empty(.Ignored, true, xp_zero())
+    }
+    if !can_player_pickup(player, orb.dim) {
+        return pickup_outcome_empty(.Ignored, true, xp_zero())
+    }
+
+    let (map, _had_orb_data): (OrbMap, bool) = resolve_or_load_map(store, orb)
+    let orig_xp: XpTotal = orb_map_total_xp(map)
+    let orig_count: u64 = orb_map_total_count(map)
+
+    if ClumpsEvents.on_pickup_xp(pickup_xp_event_new(player_id, orb_id, orig_xp, orig_count)) {
+        return pickup_outcome_empty(.Cancelled, true, orig_xp)
+    }
+
+    let to_give: XpTotal = xp_zero()
+    let mend_consumed: XpTotal = xp_zero()
+    let repair_ev_consumed: XpTotal = xp_zero()
+    let val_added: XpTotal = xp_zero()
+    let val_removed: XpTotal = xp_zero()
+    let dur_repaired: u64 = 0u64
+    let deferred: OrbMap = orb_map_new()
+    let mending_possible: bool = true
+    let repair_iters: u64 = 0u64
+
+    let n: u64 = orb_map_len(map)
+    let i: u64 = 0u64
+    while i < n {
+        let .Some(entry) = orb_map_get(map, i) else {
+            break
+        }
+        i += 1u64
+        if repair_iters >= MAX_REPAIR_EVENT_ITERS_PER_TOUCH && ClumpsEvents.has_repair_listener() {
+            let _ok: bool = orb_map_add(mut deferred, entry.value, entry.count)
+            continue
+        }
+        let raw_actual: i32 = ClumpsEvents.on_value(value_event_new(player_id, entry.value))
+        let actual: i32 = if raw_actual < 0i32 { 0i32 } else { raw_actual }
+        if actual == 0i32 {
+            record_value_delta(entry.value, 0i32, entry.count, mut val_added, mut val_removed)
+            continue
+        }
+
+        let processed: u64 = 0u64
+        let pending_mending: u64 = 0u64
+        while processed < entry.count {
+            if !ClumpsEvents.has_repair_listener() {
+                let rest: u64 = entry.count - processed
+                pending_mending += rest
+                processed = entry.count
+                break
+            }
+            if repair_iters >= MAX_REPAIR_EVENT_ITERS_PER_TOUCH {
+                let _ok: bool = orb_map_add(mut deferred, entry.value, entry.count - processed)
+                break
+            }
+            repair_iters += 1u64
+            let raw_left: i32 = ClumpsEvents.on_repair(repair_event_new(player_id, actual))
+            let left: i32 = if raw_left < 0i32 {
+                0i32
+            } else if raw_left > actual {
+                actual
+            } else {
+                raw_left
+            }
+            if left == actual {
+                pending_mending += 1u64
+            } else {
+                if pending_mending > 0u64 {
+                    if mending_possible {
+                        let br: BatchRepairResult = OrbBackend.repair_player_items_batch(player_id, actual, pending_mending)
+                        mend_consumed = xp_checked_add(mend_consumed, br.consumed) ?? mend_consumed
+                        to_give = xp_checked_add(to_give, br.leftover) ?? to_give
+                        dur_repaired += br.durability_repaired
+                        mending_possible = br.any_damaged_remaining
+                    } else {
+                        to_give = xp_checked_add(to_give, xp_mul_u64(actual.to_u64(), pending_mending)) ?? to_give
+                    }
+                    pending_mending = 0u64
+                }
+                let used: u64 = (actual - left).to_u64()
+                repair_ev_consumed = xp_checked_add_u64(repair_ev_consumed, used) ?? repair_ev_consumed
+                if left > 0i32 {
+                    to_give = xp_checked_add_u64(to_give, left.to_u64()) ?? to_give
+                }
+            }
+            processed += 1u64
+        }
+
+        if pending_mending > 0u64 {
+            if mending_possible {
+                let br: BatchRepairResult = OrbBackend.repair_player_items_batch(player_id, actual, pending_mending)
+                mend_consumed = xp_checked_add(mend_consumed, br.consumed) ?? mend_consumed
+                to_give = xp_checked_add(to_give, br.leftover) ?? to_give
+                dur_repaired += br.durability_repaired
+                mending_possible = br.any_damaged_remaining
+            } else {
+                to_give = xp_checked_add(to_give, xp_mul_u64(actual.to_u64(), pending_mending)) ?? to_give
+            }
+        }
+        record_value_delta(entry.value, actual, processed, mut val_added, mut val_removed)
+    }
+
+    // Award accumulated leftover XP in overflow-safe chunks of at most `I32_MAX`.
+    let awarded: XpTotal = xp_zero()
+    let unaccepted: XpTotal = to_give
+    let chunks: u32 = 0u32
+    while !xp_is_zero(unaccepted) && chunks < MAX_AWARD_CHUNKS_PER_TOUCH {
+        let chunk: i32 = xp_sat_i32(unaccepted)
+        let raw_acc: i32 = OrbBackend.award_xp_points(player_id, chunk)
+        let acc: i32 = if raw_acc < 0i32 { 0i32 } else if raw_acc > chunk { chunk } else { raw_acc }
+        if acc > 0i32 {
+            let acc_xp: XpTotal = xp_from_u64(acc.to_u64())
+            awarded = xp_checked_add(awarded, acc_xp) ?? awarded
+            unaccepted = xp_checked_sub(unaccepted, acc_xp) ?? xp_zero()
+        }
+        chunks += 1u32
+        if acc < chunk {
+            break
+        }
+    }
+
+    // Combine any unaccepted XP and deferred buckets back into `remaining_map`.
+    let remaining_map: OrbMap = move deferred
+    if !xp_is_zero(unaccepted) {
+        if orb_map_from_xp_total(unaccepted) is .Some(rem_xp_map) {
+            if !orb_map_merge(mut remaining_map, rem_xp_map) {
+                // Only reachable if `deferred` already had 4095+ distinct buckets; collapse
+                // `deferred + unaccepted` into a 2-bucket exact `XpTotal` map to preserve 100% XP.
+                let combined: XpTotal = xp_checked_add(orb_map_total_xp(remaining_map), unaccepted) ?? unaccepted
+                if orb_map_from_xp_total(combined) is .Some(compact) {
+                    remaining_map = move compact
+                }
+            }
+        }
+    }
+
+    let any_progress: bool = !xp_is_zero(awarded)
+        || !xp_is_zero(mend_consumed)
+        || !xp_is_zero(repair_ev_consumed)
+        || dur_repaired > 0u64
+        || orb_map_is_empty(remaining_map)
+
+    if !any_progress && xp_is_zero(val_added) && xp_is_zero(val_removed) {
+        // Nothing could be absorbed (e.g. player already at i32::MAX XP cap); leave the
+        // orb's original multi-value buckets untouched without redundant writes or sound spam.
+        return pickup_outcome_empty(.Partial, true, orig_xp)
+    }
+
+    if any_progress {
+        let _delay_ok: bool = OrbBackend.set_player_xp_delay(player_id, CLUMPS_TAKE_XP_DELAY)
+        // Must execute BEFORE `despawn_orb` because `LivingEntity.take` returns early on removed entities.
+        let _take_ok: bool = OrbBackend.player_take_orb(player_id, orb_id, 1i32)
+    }
+
+    if orb_map_is_empty(remaining_map) {
+        let _rem: bool = orb_store_remove(mut store, orb_id)
+        let _desp: bool = OrbBackend.despawn_orb(orb_id)
+        return PickupOutcome {
+            status: .Collected
+            cancel_vanilla: true
+            xp_awarded: awarded
+            xp_consumed_mending: mend_consumed
+            xp_consumed_repair_event: repair_ev_consumed
+            value_event_added: val_added
+            value_event_removed: val_removed
+            xp_remaining: xp_zero()
+            durability_repaired: dur_repaired
+        }
+    }
+
+    let rem_res: ResolvedOrb = orb_map_resolve(remaining_map)
+    let saved: bool = persist_orb_map(orb_id, remaining_map)
+    let _st_ok: bool = OrbBackend.set_orb_state(orb_id, rem_res.display_value, rem_res.display_count, orb.age)
+    let _put: bool = orb_store_put(mut store, orb_id, orb.dim, move remaining_map, !saved)
+    PickupOutcome {
+        status: .Partial
+        cancel_vanilla: true
+        xp_awarded: awarded
+        xp_consumed_mending: mend_consumed
+        xp_consumed_repair_event: repair_ev_consumed
+        value_event_added: val_added
+        value_event_removed: val_removed
+        xp_remaining: rem_res.total_xp
+        durability_repaired: dur_repaired
+    }
+}

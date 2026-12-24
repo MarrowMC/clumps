@@ -1,0 +1,374 @@
+namespace clumps
+
+// Exact 128-bit unsigned XP arithmetic, vanilla Minecraft 26.4.1 `ExperienceOrb`
+// constants/formulas, AABB geometry, and deterministic SplitMix64 PRNG helpers.
+
+/// Maximum positive signed 32-bit integer (`Integer.MAX_VALUE`).
+pub const I32_MAX: i32 = 2147483647i32
+
+/// `I32_MAX` widened to `u64`.
+pub const I32_MAX_U64: u64 = 2147483647u64
+
+/// Maximum unsigned 64-bit integer.
+pub const U64_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
+/// Lower 32-bit mask for splitting `u64` operands.
+priv const U32_MASK: u64 = 0xFFFF_FFFFu64
+
+/// Vanilla `ExperienceOrb.LIFETIME` in server ticks (5 minutes).
+pub const ORB_LIFETIME_TICKS: i32 = 6000i32
+
+/// Vanilla `ExperienceOrb.ENTITY_SCAN_PERIOD` in server ticks.
+pub const ORB_SCAN_PERIOD_TICKS: i32 = 20i32
+
+/// Vanilla `ExperienceOrb.MAX_FOLLOW_DIST` in blocks.
+pub const ORB_MAX_FOLLOW_DIST: f64 = 8.0f64
+
+/// Vanilla `ExperienceOrb.ORB_GROUPS_PER_AREA` (bypassed by Clumps when merging).
+pub const VANILLA_ORB_GROUPS_PER_AREA: i32 = 40i32
+
+/// Vanilla `ExperienceOrb.ORB_MERGE_DISTANCE` inflation radius in blocks.
+pub const ORB_MERGE_DISTANCE: f64 = 0.5f64
+
+/// Side length of the `AABB.ofSize(pos, 1.0, 1.0, 1.0)` query box in `tryMergeToExisting`.
+pub const ORB_SPAWN_MERGE_BOX_SIZE: f64 = 1.0f64
+
+/// Vanilla `EntityTypes.EXPERIENCE_ORB` bounding-box width in blocks.
+pub const ORB_BB_WIDTH: f64 = 0.5f64
+
+/// Vanilla `EntityTypes.EXPERIENCE_ORB` bounding-box height in blocks.
+pub const ORB_BB_HEIGHT: f64 = 0.5f64
+
+/// Vanilla `ExperienceOrb.DEFAULT_HEALTH`.
+pub const ORB_DEFAULT_HEALTH: i32 = 5i32
+
+/// Vanilla `ExperienceOrb.DEFAULT_AGE`.
+pub const ORB_DEFAULT_AGE: i32 = 0i32
+
+/// Vanilla `ExperienceOrb.DEFAULT_COUNT`.
+pub const ORB_DEFAULT_COUNT: i32 = 1i32
+
+/// Vanilla `Player.takeXpDelay` set by Clumps on pickup (eliminates the 2-tick stall).
+pub const CLUMPS_TAKE_XP_DELAY: i32 = 0i32
+
+/// Number of distinct split values returned by `ExperienceOrb.getExperienceValue`.
+pub const VANILLA_SPLIT_TIER_COUNT: u64 = 11u64
+
+/// Overflow-safe unsigned 128-bit XP accumulator (`hi * 2^64 + lo`).
+@derive(Copy, Eq)
+pub struct XpTotal {
+    /// High 64 bits.
+    pub hi: u64
+    /// Low 64 bits.
+    pub lo: u64
+}
+
+/// Returns zero as an `XpTotal`.
+@budget(max_heap_allocs: 0)
+pub fn xp_zero() -> XpTotal {
+    XpTotal { hi: 0u64, lo: 0u64 }
+}
+
+/// Constructs an `XpTotal` from a `u64`.
+@budget(max_heap_allocs: 0)
+pub fn xp_from_u64(v: u64) -> XpTotal {
+    XpTotal { hi: 0u64, lo: v }
+}
+
+/// Returns `true` when `a == 0`.
+@budget(max_heap_allocs: 0)
+pub fn xp_is_zero(a: XpTotal) -> bool {
+    a.hi == 0u64 && a.lo == 0u64
+}
+
+/// Compares two `XpTotal` values (`-1` if `a < b`, `0` if equal, `1` if `a > b`).
+@budget(max_heap_allocs: 0)
+pub fn xp_cmp(a: XpTotal, b: XpTotal) -> i32 {
+    if a.hi < b.hi {
+        return -1i32
+    }
+    if a.hi > b.hi {
+        return 1i32
+    }
+    if a.lo < b.lo {
+        return -1i32
+    }
+    if a.lo > b.lo {
+        return 1i32
+    }
+    0i32
+}
+
+/// Checked addition of two `u64` values; returns `.None` on overflow.
+@budget(max_heap_allocs: 0)
+pub fn u64_checked_add(a: u64, b: u64) -> Option<u64> {
+    if b > U64_MAX - a {
+        return .None
+    }
+    .Some(a + b)
+}
+
+/// Saturating conversion from `u64` to non-negative `i32` (`0..=I32_MAX`).
+@budget(max_heap_allocs: 0)
+pub fn u64_sat_i32(v: u64) -> i32 {
+    if v >= I32_MAX_U64 {
+        return I32_MAX
+    }
+    v.to_i32()
+}
+
+/// Exact widening product `a * b` as an unsigned 128-bit `XpTotal` (never overflows).
+@budget(max_heap_allocs: 0)
+pub fn xp_mul_u64(a: u64, b: u64) -> XpTotal {
+    let a_lo: u64 = a & U32_MASK
+    let a_hi: u64 = a >> 32u64
+    let b_lo: u64 = b & U32_MASK
+    let b_hi: u64 = b >> 32u64
+
+    let p0: u64 = a_lo * b_lo
+    let p1: u64 = a_lo * b_hi
+    let p2: u64 = a_hi * b_lo
+    let p3: u64 = a_hi * b_hi
+
+    let mid: u64 = (p0 >> 32u64) + (p1 & U32_MASK) + (p2 & U32_MASK)
+    let lo: u64 = (p0 & U32_MASK) | (mid << 32u64)
+    let hi: u64 = p3 + (p1 >> 32u64) + (p2 >> 32u64) + (mid >> 32u64)
+    XpTotal { hi: hi, lo: lo }
+}
+
+/// Checked 128-bit addition `a + b`; returns `.None` on overflow.
+@budget(max_heap_allocs: 0)
+pub fn xp_checked_add(a: XpTotal, b: XpTotal) -> Option<XpTotal> {
+    let rem_lo: u64 = U64_MAX - a.lo
+    let carry: u64 = if b.lo > rem_lo { 1u64 } else { 0u64 }
+    let lo: u64 = if carry == 1u64 { b.lo - rem_lo - 1u64 } else { a.lo + b.lo }
+    if b.hi > U64_MAX - a.hi {
+        return .None
+    }
+    let hi0: u64 = a.hi + b.hi
+    if carry > U64_MAX - hi0 {
+        return .None
+    }
+    .Some(XpTotal { hi: hi0 + carry, lo: lo })
+}
+
+/// Checked addition of a `u64` to an `XpTotal`; returns `.None` on overflow.
+@budget(max_heap_allocs: 0)
+pub fn xp_checked_add_u64(a: XpTotal, b: u64) -> Option<XpTotal> {
+    xp_checked_add(a, XpTotal { hi: 0u64, lo: b })
+}
+
+/// Checked 128-bit subtraction `a - b`; returns `.None` when `a < b`.
+@budget(max_heap_allocs: 0)
+pub fn xp_checked_sub(a: XpTotal, b: XpTotal) -> Option<XpTotal> {
+    if xp_cmp(a, b) < 0i32 {
+        return .None
+    }
+    if a.lo >= b.lo {
+        return .Some(XpTotal { hi: a.hi - b.hi, lo: a.lo - b.lo })
+    }
+    let lo: u64 = (U64_MAX - b.lo) + a.lo + 1u64
+    let hi: u64 = a.hi - b.hi - 1u64
+    .Some(XpTotal { hi: hi, lo: lo })
+}
+
+/// Saturating conversion from `XpTotal` to `i32` (`0..=I32_MAX`).
+@budget(max_heap_allocs: 0)
+pub fn xp_sat_i32(a: XpTotal) -> i32 {
+    if a.hi > 0u64 || a.lo >= I32_MAX_U64 {
+        return I32_MAX
+    }
+    a.lo.to_i32()
+}
+
+/// Returns `a` as `u64` when it fits, or `.None` when `a.hi > 0`.
+@budget(max_heap_allocs: 0)
+pub fn xp_to_u64(a: XpTotal) -> Option<u64> {
+    if a.hi == 0u64 { .Some(a.lo) } else { .None }
+}
+
+/// Divides `a` by non-zero `d` (`1..=u32::MAX`), returning `(quotient, remainder)`.
+/// Returns `.None` when `d == 0` or when the quotient does not fit in `u64`.
+@budget(max_heap_allocs: 0)
+pub fn xp_div_rem_u32(a: XpTotal, d: u32) -> Option<(u64, u32)> {
+    if d == 0u32 {
+        return .None
+    }
+    let div: u64 = d.to_u64()
+    if a.hi >= div {
+        return .None
+    }
+    let rem0: u64 = a.hi
+    let lo_hi: u64 = a.lo >> 32u64
+    let lo_lo: u64 = a.lo & U32_MASK
+
+    let cur_hi: u64 = (rem0 << 32u64) | lo_hi
+    let q_hi: u64 = cur_hi / div
+    let rem1: u64 = cur_hi % div
+
+    let cur_lo: u64 = (rem1 << 32u64) | lo_lo
+    let q_lo: u64 = cur_lo / div
+    let rem2: u64 = cur_lo % div
+
+    .Some(((q_hi << 32u64) | q_lo, rem2.to_u32()))
+}
+
+/// Exact vanilla `ExperienceOrb.getExperienceValue(int)` split tier for `amount > 0`.
+/// Returns `0` for `amount <= 0`.
+@budget(max_heap_allocs: 0)
+pub fn experience_split_value(amount: i32) -> i32 {
+    if amount <= 0i32 { return 0i32 }
+    if amount >= 2477i32 { return 2477i32 }
+    if amount >= 1237i32 { return 1237i32 }
+    if amount >= 617i32 { return 617i32 }
+    if amount >= 307i32 { return 307i32 }
+    if amount >= 149i32 { return 149i32 }
+    if amount >= 73i32 { return 73i32 }
+    if amount >= 37i32 { return 37i32 }
+    if amount >= 17i32 { return 17i32 }
+    if amount >= 7i32 { return 7i32 }
+    if amount >= 3i32 { return 3i32 }
+    1i32
+}
+
+/// Exact vanilla `ExperienceOrb.getIcon()` sprite tier (`0..=10`) for synced `DATA_VALUE`.
+@budget(max_heap_allocs: 0)
+pub fn orb_icon_for_value(value: i32) -> u8 {
+    if value >= 2477i32 { return 10u8 }
+    if value >= 1237i32 { return 9u8 }
+    if value >= 617i32 { return 8u8 }
+    if value >= 307i32 { return 7u8 }
+    if value >= 149i32 { return 6u8 }
+    if value >= 73i32 { return 5u8 }
+    if value >= 37i32 { return 4u8 }
+    if value >= 17i32 { return 3u8 }
+    if value >= 7i32 { return 2u8 }
+    if value >= 3i32 { return 1u8 }
+    0u8
+}
+
+/// Exact vanilla `ExperienceOrb.tick()` merge-scan cadence (`tickCount % 20 == 1`).
+@budget(max_heap_allocs: 0)
+pub fn should_scan_merges(tick_count: i32) -> bool {
+    tick_count > 0i32 && (tick_count % ORB_SCAN_PERIOD_TICKS) == 1i32
+}
+
+/// Exact vanilla `Player.getXpNeededForNextLevel()` for `level >= 0`.
+@budget(max_heap_allocs: 0)
+pub fn xp_needed_for_next_level(level: i32) -> i32 {
+    let lv: u64 = if level < 0i32 { 0u64 } else { level.to_u64() }
+    if lv >= 30u64 {
+        return u64_sat_i32(112u64 + (lv - 30u64) * 9u64)
+    }
+    if lv >= 15u64 {
+        return u64_sat_i32(37u64 + (lv - 15u64) * 5u64)
+    }
+    u64_sat_i32(7u64 + lv * 2u64)
+}
+
+/// Returns the clamped minimum of two orb ages (matching `Math.min(this.age, other.age)`).
+@budget(max_heap_allocs: 0)
+pub fn merge_orb_age(age_a: i32, age_b: i32) -> i32 {
+    let m: i32 = if age_a < age_b { age_a } else { age_b }
+    if m < 0i32 { 0i32 } else { m }
+}
+
+/// Axis-aligned bounding box in world-space block coordinates.
+@derive(Copy, Eq)
+pub struct Aabb {
+    /// Minimum X coordinate.
+    pub min_x: f64
+    /// Minimum Y coordinate.
+    pub min_y: f64
+    /// Minimum Z coordinate.
+    pub min_z: f64
+    /// Maximum X coordinate.
+    pub max_x: f64
+    /// Maximum Y coordinate.
+    pub max_y: f64
+    /// Maximum Z coordinate.
+    pub max_z: f64
+}
+
+/// Returns the vanilla `0.5 x 0.5 x 0.5` bounding box for an `ExperienceOrb` at feet-center `(x, y, z)`.
+@budget(max_heap_allocs: 0)
+pub fn orb_bounding_box(x: f64, y: f64, z: f64) -> Aabb {
+    let half: f64 = ORB_BB_WIDTH * 0.5f64
+    Aabb {
+        min_x: x - half
+        min_y: y
+        min_z: z - half
+        max_x: x + half
+        max_y: y + ORB_BB_HEIGHT
+        max_z: z + half
+    }
+}
+
+/// Inflates `b` uniformly by `delta` on every face (matching `AABB.inflate(double)`).
+@budget(max_heap_allocs: 0)
+pub fn aabb_inflate(b: Aabb, delta: f64) -> Aabb {
+    Aabb {
+        min_x: b.min_x - delta
+        min_y: b.min_y - delta
+        min_z: b.min_z - delta
+        max_x: b.max_x + delta
+        max_y: b.max_y + delta
+        max_z: b.max_z + delta
+    }
+}
+
+/// Returns the `scanForMerges()` query box (`orb.getBoundingBox().inflate(0.5)`).
+@budget(max_heap_allocs: 0)
+pub fn orb_scan_box(orb_bb: Aabb) -> Aabb {
+    aabb_inflate(orb_bb, ORB_MERGE_DISTANCE)
+}
+
+/// Returns the `tryMergeToExisting` query box (`AABB.ofSize(pos, 1.0, 1.0, 1.0)`).
+@budget(max_heap_allocs: 0)
+pub fn orb_spawn_merge_box(x: f64, y: f64, z: f64) -> Aabb {
+    let half: f64 = ORB_SPAWN_MERGE_BOX_SIZE * 0.5f64
+    Aabb {
+        min_x: x - half
+        min_y: y - half
+        min_z: z - half
+        max_x: x + half
+        max_y: y + half
+        max_z: z + half
+    }
+}
+
+/// Returns `true` when all six coordinates of `b` are finite and ordered.
+@budget(max_heap_allocs: 0)
+pub fn aabb_is_valid(b: Aabb) -> bool {
+    std.f64.is_finite(b.min_x)
+        && std.f64.is_finite(b.min_y)
+        && std.f64.is_finite(b.min_z)
+        && std.f64.is_finite(b.max_x)
+        && std.f64.is_finite(b.max_y)
+        && std.f64.is_finite(b.max_z)
+        && b.min_x <= b.max_x
+        && b.min_y <= b.max_y
+        && b.min_z <= b.max_z
+}
+
+/// Returns `true` when `a` and `b` strictly overlap (matching vanilla `AABB.intersects(AABB)`).
+@budget(max_heap_allocs: 0)
+pub fn aabb_intersects(a: Aabb, b: Aabb) -> bool {
+    a.min_x < b.max_x
+        && a.max_x > b.min_x
+        && a.min_y < b.max_y
+        && a.max_y > b.min_y
+        && a.min_z < b.max_z
+        && a.max_z > b.min_z
+}
+
+/// Advances a deterministic SplitMix64 PRNG state and returns the next `u64`.
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn splitmix64_next(mut state: u64) -> u64 {
+    state = state + 0x9E37_79B9_7F4A_7C15u64
+    let z: u64 = state
+    z = (z ^ (z >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64
+    z = (z ^ (z >> 27u64)) * 0x94D0_49BB_1331_11EBu64
+    z ^ (z >> 31u64)
+}

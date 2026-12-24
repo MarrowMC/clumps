@@ -1,0 +1,611 @@
+namespace clumps
+
+// Sorted multi-value `(value -> count)` multiset for a single clumped `ExperienceOrb`.
+//
+// Stores up to `INLINE_BUCKETS` (16) distinct positive XP values inline with zero
+// heap allocations, covering all 11 vanilla `ExperienceOrb.getExperienceValue`
+// tiers plus 5 extra custom values. Larger custom-value clumps spill cleanly into
+// a bounded `Vec<OrbEntry>` up to `MAX_BUCKETS` (4096).
+//
+// Invariants maintained by every mutating operation:
+//   1. Every entry has `value > 0` and `count > 0`.
+//   2. Entries are strictly sorted by ascending `value` across `inline[0..inline_len]`
+//      followed by `spill[0..spill.len()]`.
+//   3. `spill` is non-empty only when `inline_len == INLINE_BUCKETS`.
+//   4. `total_count` equals the exact sum of all `entry.count` and fits in `u64`.
+//   5. `total_xp` equals the exact sum of `entry.value * entry.count` and fits in `XpTotal`
+//      (guaranteed `<= I32_MAX * U64_MAX` whenever `total_count <= U64_MAX`).
+
+/// Number of inline `(value, count)` buckets stored with zero heap allocation.
+pub const INLINE_BUCKETS: u64 = 16u64
+
+/// Hard upper bound on distinct XP value buckets inside a single clumped orb.
+/// Keeps encoded `CLMP` v1 blobs at `<= 49,164` bytes (below Marrow's 64 KiB command ring).
+pub const MAX_BUCKETS: u64 = 4096u64
+
+/// One `(value -> count)` bucket inside a clumped `ExperienceOrb`.
+@derive(Copy, Eq)
+pub struct OrbEntry {
+    /// Positive per-orb XP value (`1..=I32_MAX`).
+    pub value: i32
+    /// Positive count of merged orbs with this exact value (`1..=U64_MAX`).
+    pub count: u64
+}
+
+/// Returns an empty sentinel `OrbEntry` used only for unused inline slots.
+@budget(max_heap_allocs: 0)
+pub fn orb_entry_zero() -> OrbEntry {
+    OrbEntry { value: 0i32, count: 0u64 }
+}
+
+/// Resolved vanilla `ExperienceOrb` summary derived from an `OrbMap`.
+@derive(Copy, Eq)
+pub struct ResolvedOrb {
+    /// Exact 128-bit total XP stored in the orb.
+    pub total_xp: XpTotal
+    /// Exact total count of merged positive-value orbs.
+    pub total_count: u64
+    /// Synced `DATA_VALUE` (`total_xp` saturated to `0..=I32_MAX`; never wraps negative).
+    pub display_value: i32
+    /// Vanilla `count` field (`max(1, total_count)` saturated to `1..=I32_MAX`).
+    pub display_count: i32
+    /// Vanilla `ExperienceOrb.getIcon()` sprite tier (`0..=10`).
+    pub icon: u8
+    /// `true` when `display_value > 0` (matches `IClumpedOrb.clumps$resolve()`).
+    pub non_empty: bool
+}
+
+/// Sorted, overflow-safe multi-value XP orb map.
+pub struct OrbMap {
+    /// Inline sorted prefix of up to `INLINE_BUCKETS` entries.
+    priv inline: [OrbEntry; 16]
+    /// Active count inside `inline` (`0..=16`).
+    priv inline_len: u8
+    /// Optional sorted overflow tail (only populated when `inline_len == 16`).
+    priv spill: Vec<OrbEntry>
+    /// Cached exact sum of all `entry.count`.
+    priv total_count: u64
+    /// Cached exact sum of all `entry.value * entry.count`.
+    priv total_xp: XpTotal
+}
+
+/// Creates an empty `OrbMap` with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_new() -> OrbMap {
+    OrbMap {
+        inline: [orb_entry_zero(); 16]
+        inline_len: 0u8
+        spill: Vec.new<OrbEntry>()
+        total_count: 0u64
+        total_xp: xp_zero()
+    }
+}
+
+/// Creates an `OrbMap` representing a single un-clumped vanilla `ExperienceOrb`.
+/// Non-positive `value` or `count` yields an empty 0-XP map (never fabricates XP).
+@budget(max_heap_allocs: 0)
+pub fn orb_map_from_vanilla(value: i32, count: i32) -> OrbMap {
+    let m: OrbMap = orb_map_new()
+    if value > 0i32 && count > 0i32 {
+        let c: u64 = count.to_u64()
+        m.inline[0u64] = OrbEntry { value: value, count: c }
+        m.inline_len = 1u8
+        m.total_count = c
+        m.total_xp = xp_mul_u64(value.to_u64(), c)
+    }
+    m
+}
+
+/// Creates a compact `OrbMap` holding exact `total` XP using at most 2 inline buckets
+/// (`{rem: 1, I32_MAX: quot}`). Returns `.None` only when `total > I32_MAX * U64_MAX`.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_from_xp_total(total: XpTotal) -> Option<OrbMap> {
+    if xp_is_zero(total) {
+        return .Some(orb_map_new())
+    }
+    let .Some((quot, rem)) = xp_div_rem_u32(total, I32_MAX.to_u32()) else {
+        return .None
+    }
+    let m: OrbMap = orb_map_new()
+    let rem_cnt: u64 = if rem > 0u32 { 1u64 } else { 0u64 }
+    let .Some(tc) = u64_checked_add(quot, rem_cnt) else {
+        return .None
+    }
+    let idx: u64 = 0u64
+    if rem > 0u32 {
+        m.inline[idx] = OrbEntry { value: rem.to_i32(), count: 1u64 }
+        idx += 1u64
+    }
+    if quot > 0u64 {
+        m.inline[idx] = OrbEntry { value: I32_MAX, count: quot }
+        idx += 1u64
+    }
+    m.inline_len = idx.to_u8()
+    m.total_count = tc
+    m.total_xp = total
+    .Some(move m)
+}
+
+/// Returns a deep copy of `src`.
+pub fn orb_map_clone(src: OrbMap) -> OrbMap {
+    let sp: Vec<OrbEntry> = if src.spill.len() == 0u64 {
+        Vec.new<OrbEntry>()
+    } else {
+        let v: Vec<OrbEntry> = Vec.with_capacity<OrbEntry>(src.spill.len())
+        let i: u64 = 0u64
+        while i < src.spill.len() {
+            v.push(src.spill[i])
+            i += 1u64
+        }
+        move v
+    }
+    OrbMap {
+        inline: src.inline
+        inline_len: src.inline_len
+        spill: move sp
+        total_count: src.total_count
+        total_xp: src.total_xp
+    }
+}
+
+/// Copies an inline-only `OrbMap` (`!orb_map_is_spilled(src)`) with zero heap allocations.
+/// Returns `.None` if `src` uses overflow spill storage.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_clone_inline(src: OrbMap) -> Option<OrbMap> {
+    if src.spill.len() != 0u64 {
+        return .None
+    }
+    .Some(OrbMap {
+        inline: src.inline
+        inline_len: src.inline_len
+        spill: Vec.new<OrbEntry>()
+        total_count: src.total_count
+        total_xp: src.total_xp
+    })
+}
+
+/// Removes all entries from `m` while retaining any already-allocated spill capacity.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_clear(mut m: OrbMap) {
+    m.inline_len = 0u8
+    m.spill.clear()
+    m.total_count = 0u64
+    m.total_xp = xp_zero()
+}
+
+/// Returns the number of distinct positive XP value buckets in `m`.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_len(m: OrbMap) -> u64 {
+    m.inline_len.to_u64() + m.spill.len()
+}
+
+/// Returns `true` when `m` holds zero XP buckets.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_is_empty(m: OrbMap) -> bool {
+    m.inline_len == 0u8
+}
+
+/// Returns `true` when `m` has spilled past `INLINE_BUCKETS`.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_is_spilled(m: OrbMap) -> bool {
+    m.spill.len() > 0u64
+}
+
+/// Returns the exact total count of merged positive-value orbs.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_total_count(m: OrbMap) -> u64 {
+    m.total_count
+}
+
+/// Returns the exact 128-bit total XP stored in `m`.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_total_xp(m: OrbMap) -> XpTotal {
+    m.total_xp
+}
+
+/// Returns the sorted bucket at `idx`, or `.None` when out of bounds.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_get(m: OrbMap, idx: u64) -> Option<OrbEntry> {
+    let ilen: u64 = m.inline_len.to_u64()
+    if idx < ilen {
+        return .Some(m.inline[idx])
+    }
+    let sidx: u64 = idx - ilen
+    if sidx < m.spill.len() {
+        return .Some(m.spill[sidx])
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn orb_map_at(m: OrbMap, idx: u64) -> OrbEntry {
+    let ilen: u64 = m.inline_len.to_u64()
+    if idx < ilen {
+        m.inline[idx]
+    } else {
+        m.spill[idx - ilen]
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn orb_map_set_at(mut m: OrbMap, idx: u64, entry: OrbEntry) {
+    let ilen: u64 = m.inline_len.to_u64()
+    if idx < ilen {
+        m.inline[idx] = entry
+    } else {
+        m.spill[idx - ilen] = entry
+    }
+}
+
+/// Binary-searches `m` for `value`, returning `(found, index_or_insert_pos)`.
+@budget(max_heap_allocs: 0)
+priv fn orb_map_search(m: OrbMap, value: i32) -> (bool, u64) {
+    let lo: u64 = 0u64
+    let hi: u64 = orb_map_len(m)
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let v: i32 = orb_map_at(m, mid).value
+        if v == value {
+            return (true, mid)
+        }
+        if v < value {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    (false, lo)
+}
+
+/// Returns the stored count for `value`, or `0` if absent.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_count_of(m: OrbMap, value: i32) -> u64 {
+    if value <= 0i32 {
+        return 0u64
+    }
+    let (found, idx): (bool, u64) = orb_map_search(m, value)
+    if found { orb_map_at(m, idx).count } else { 0u64 }
+}
+
+/// Returns `true` when `a` and `b` contain the exact same `(value, count)` entries.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_eq(a: OrbMap, b: OrbMap) -> bool {
+    let n: u64 = orb_map_len(a)
+    if n != orb_map_len(b) || a.total_count != b.total_count || a.total_xp != b.total_xp {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if orb_map_at(a, i) != orb_map_at(b, i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Computes the resolved vanilla `DATA_VALUE`, `count`, and `getIcon()` tier without
+/// overflowing `i32` or turning an empty map into `1` XP.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_resolve(m: OrbMap) -> ResolvedOrb {
+    let dv: i32 = xp_sat_i32(m.total_xp)
+    let dc: i32 = if m.total_count == 0u64 { 1i32 } else { u64_sat_i32(m.total_count) }
+    ResolvedOrb {
+        total_xp: m.total_xp
+        total_count: m.total_count
+        display_value: dv
+        display_count: dc
+        icon: orb_icon_for_value(dv)
+        non_empty: dv > 0i32
+    }
+}
+
+/// Checks whether `(value, count)` can be added to `m` without overflowing `u64` count,
+/// overflowing `XpTotal`, or exceeding `MAX_BUCKETS`.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_can_add(m: OrbMap, value: i32, count: u64) -> bool {
+    if value <= 0i32 || count == 0u64 {
+        return false
+    }
+    if u64_checked_add(m.total_count, count) is .None {
+        return false
+    }
+    let add_xp: XpTotal = xp_mul_u64(value.to_u64(), count)
+    if xp_checked_add(m.total_xp, add_xp) is .None {
+        return false
+    }
+    let (found, _idx): (bool, u64) = orb_map_search(m, value)
+    if found {
+        return true
+    }
+    orb_map_len(m) < MAX_BUCKETS
+}
+
+/// Zero-allocation fast path: adds `(value, count)` only if `value` is already present
+/// or `m` has a free inline slot (`len < INLINE_BUCKETS`).
+/// Returns `true` when applied, `false` when invalid, overflowing, or spill is required.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_add_inline(mut m: OrbMap, value: i32, count: u64) -> bool {
+    if value <= 0i32 || count == 0u64 {
+        return false
+    }
+    let .Some(new_tc) = u64_checked_add(m.total_count, count) else {
+        return false
+    }
+    let add_xp: XpTotal = xp_mul_u64(value.to_u64(), count)
+    let .Some(new_xp) = xp_checked_add(m.total_xp, add_xp) else {
+        return false
+    }
+    let (found, pos): (bool, u64) = orb_map_search(m, value)
+    if found {
+        let cur: OrbEntry = orb_map_at(m, pos)
+        orb_map_set_at(mut m, pos, OrbEntry { value: value, count: cur.count + count })
+        m.total_count = new_tc
+        m.total_xp = new_xp
+        return true
+    }
+    let ilen: u64 = m.inline_len.to_u64()
+    if ilen >= INLINE_BUCKETS || m.spill.len() > 0u64 {
+        return false
+    }
+    let i: u64 = ilen
+    while i > pos {
+        m.inline[i] = m.inline[i - 1u64]
+        i -= 1u64
+    }
+    m.inline[pos] = OrbEntry { value: value, count: count }
+    m.inline_len = (ilen + 1u64).to_u8()
+    m.total_count = new_tc
+    m.total_xp = new_xp
+    true
+}
+
+/// Adds `count` orbs of `value` XP into `m` (atomic on failure: leaves `m` unchanged).
+/// Allocates zero heap memory unless a 17th+ distinct value spills into `spill`.
+pub fn orb_map_add(mut m: OrbMap, value: i32, count: u64) -> bool {
+    if orb_map_add_inline(mut m, value, count) {
+        return true
+    }
+    if value <= 0i32 || count == 0u64 {
+        return false
+    }
+    let n: u64 = orb_map_len(m)
+    if n >= MAX_BUCKETS {
+        return false
+    }
+    let .Some(new_tc) = u64_checked_add(m.total_count, count) else {
+        return false
+    }
+    let add_xp: XpTotal = xp_mul_u64(value.to_u64(), count)
+    let .Some(new_xp) = xp_checked_add(m.total_xp, add_xp) else {
+        return false
+    }
+    let (found, pos): (bool, u64) = orb_map_search(m, value)
+    if found {
+        return false
+    }
+    let entry: OrbEntry = OrbEntry { value: value, count: count }
+    // `inline_len == INLINE_BUCKETS` here; grow `spill` by one and shift right.
+    m.spill.push(orb_entry_zero())
+    let slen: u64 = m.spill.len()
+    if pos < INLINE_BUCKETS {
+        let j: u64 = slen - 1u64
+        while j > 0u64 {
+            m.spill[j] = m.spill[j - 1u64]
+            j -= 1u64
+        }
+        m.spill[0u64] = m.inline[INLINE_BUCKETS - 1u64]
+        let i: u64 = INLINE_BUCKETS - 1u64
+        while i > pos {
+            m.inline[i] = m.inline[i - 1u64]
+            i -= 1u64
+        }
+        m.inline[pos] = entry
+    } else {
+        let spos: u64 = pos - INLINE_BUCKETS
+        let j: u64 = slen - 1u64
+        while j > spos {
+            m.spill[j] = m.spill[j - 1u64]
+            j -= 1u64
+        }
+        m.spill[spos] = entry
+    }
+    m.total_count = new_tc
+    m.total_xp = new_xp
+    true
+}
+
+/// Returns the number of distinct buckets produced by merging `a` and `b` in `O(n + m)`.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_merged_len(a: OrbMap, b: OrbMap) -> u64 {
+    let na: u64 = orb_map_len(a)
+    let nb: u64 = orb_map_len(b)
+    let ia: u64 = 0u64
+    let ib: u64 = 0u64
+    let out: u64 = 0u64
+    while ia < na && ib < nb {
+        let va: i32 = orb_map_at(a, ia).value
+        let vb: i32 = orb_map_at(b, ib).value
+        if va == vb {
+            ia += 1u64
+            ib += 1u64
+        } else if va < vb {
+            ia += 1u64
+        } else {
+            ib += 1u64
+        }
+        out += 1u64
+    }
+    out + (na - ia) + (nb - ib)
+}
+
+/// Returns `true` when `a` and `b` can be merged with zero overflow and `<= MAX_BUCKETS`.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_can_merge(a: OrbMap, b: OrbMap) -> bool {
+    if u64_checked_add(a.total_count, b.total_count) is .None {
+        return false
+    }
+    if xp_checked_add(a.total_xp, b.total_xp) is .None {
+        return false
+    }
+    orb_map_merged_len(a, b) <= MAX_BUCKETS
+}
+
+/// Zero-allocation merge of `src` into `dst` when the union fits in `INLINE_BUCKETS` (16).
+/// Atomic: leaves `dst` unchanged and returns `false` on overflow or when spill is needed.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_merge_inline(mut dst: OrbMap, src: OrbMap) -> bool {
+    if dst.spill.len() > 0u64 || src.spill.len() > 0u64 {
+        return false
+    }
+    let .Some(new_tc) = u64_checked_add(dst.total_count, src.total_count) else {
+        return false
+    }
+    let .Some(new_xp) = xp_checked_add(dst.total_xp, src.total_xp) else {
+        return false
+    }
+    if orb_map_merged_len(dst, src) > INLINE_BUCKETS {
+        return false
+    }
+    let merged: [OrbEntry; 16] = [orb_entry_zero(); 16]
+    let na: u64 = dst.inline_len.to_u64()
+    let nb: u64 = src.inline_len.to_u64()
+    let ia: u64 = 0u64
+    let ib: u64 = 0u64
+    let k: u64 = 0u64
+    while ia < na && ib < nb {
+        let ea: OrbEntry = dst.inline[ia]
+        let eb: OrbEntry = src.inline[ib]
+        if ea.value == eb.value {
+            merged[k] = OrbEntry { value: ea.value, count: ea.count + eb.count }
+            ia += 1u64
+            ib += 1u64
+        } else if ea.value < eb.value {
+            merged[k] = ea
+            ia += 1u64
+        } else {
+            merged[k] = eb
+            ib += 1u64
+        }
+        k += 1u64
+    }
+    while ia < na {
+        merged[k] = dst.inline[ia]
+        ia += 1u64
+        k += 1u64
+    }
+    while ib < nb {
+        merged[k] = src.inline[ib]
+        ib += 1u64
+        k += 1u64
+    }
+    dst.inline = merged
+    dst.inline_len = k.to_u8()
+    dst.total_count = new_tc
+    dst.total_xp = new_xp
+    true
+}
+
+/// Atomically merges all `(value, count)` buckets from `src` into `dst` in `O(n + m)`.
+/// Uses zero heap allocations whenever the merged union fits in `INLINE_BUCKETS`.
+/// Leaves `dst` untouched and returns `false` on overflow or if union exceeds `MAX_BUCKETS`.
+pub fn orb_map_merge(mut dst: OrbMap, src: OrbMap) -> bool {
+    if orb_map_is_empty(src) {
+        return true
+    }
+    if orb_map_merge_inline(mut dst, src) {
+        return true
+    }
+    let .Some(new_tc) = u64_checked_add(dst.total_count, src.total_count) else {
+        return false
+    }
+    let .Some(new_xp) = xp_checked_add(dst.total_xp, src.total_xp) else {
+        return false
+    }
+    let total_len: u64 = orb_map_merged_len(dst, src)
+    if total_len > MAX_BUCKETS {
+        return false
+    }
+    let out_inline: [OrbEntry; 16] = [orb_entry_zero(); 16]
+    let spill_cap: u64 = if total_len > INLINE_BUCKETS { total_len - INLINE_BUCKETS } else { 0u64 }
+    let out_spill: Vec<OrbEntry> = Vec.with_capacity<OrbEntry>(spill_cap)
+    let na: u64 = orb_map_len(dst)
+    let nb: u64 = orb_map_len(src)
+    let ia: u64 = 0u64
+    let ib: u64 = 0u64
+    let k: u64 = 0u64
+    while ia < na || ib < nb {
+        let next: OrbEntry = if ia < na && ib < nb {
+            let ea: OrbEntry = orb_map_at(dst, ia)
+            let eb: OrbEntry = orb_map_at(src, ib)
+            if ea.value == eb.value {
+                ia += 1u64
+                ib += 1u64
+                OrbEntry { value: ea.value, count: ea.count + eb.count }
+            } else if ea.value < eb.value {
+                ia += 1u64
+                ea
+            } else {
+                ib += 1u64
+                eb
+            }
+        } else if ia < na {
+            let ea: OrbEntry = orb_map_at(dst, ia)
+            ia += 1u64
+            ea
+        } else {
+            let eb: OrbEntry = orb_map_at(src, ib)
+            ib += 1u64
+            eb
+        }
+        if k < INLINE_BUCKETS {
+            out_inline[k] = next
+        } else {
+            out_spill.push(next)
+        }
+        k += 1u64
+    }
+    dst.inline = out_inline
+    dst.inline_len = (if k < INLINE_BUCKETS { k } else { INLINE_BUCKETS }).to_u8()
+    dst.spill = move out_spill
+    dst.total_count = new_tc
+    dst.total_xp = new_xp
+    true
+}
+
+/// Verifies all internal structural and cached-sum invariants of `m`.
+@budget(max_heap_allocs: 0)
+pub fn orb_map_check_invariants(m: OrbMap) -> bool {
+    let ilen: u64 = m.inline_len.to_u64()
+    if ilen > INLINE_BUCKETS {
+        return false
+    }
+    if m.spill.len() > 0u64 && ilen != INLINE_BUCKETS {
+        return false
+    }
+    let n: u64 = ilen + m.spill.len()
+    if n > MAX_BUCKETS {
+        return false
+    }
+    let prev: i32 = 0i32
+    let sum_c: u64 = 0u64
+    let sum_xp: XpTotal = xp_zero()
+    let i: u64 = 0u64
+    while i < n {
+        let e: OrbEntry = orb_map_at(m, i)
+        if e.value <= prev || e.count == 0u64 {
+            return false
+        }
+        let .Some(nc) = u64_checked_add(sum_c, e.count) else {
+            return false
+        }
+        let .Some(nx) = xp_checked_add(sum_xp, xp_mul_u64(e.value.to_u64(), e.count)) else {
+            return false
+        }
+        sum_c = nc
+        sum_xp = nx
+        prev = e.value
+        i += 1u64
+    }
+    sum_c == m.total_count && sum_xp == m.total_xp
+}

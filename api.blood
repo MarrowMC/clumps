@@ -1,0 +1,116 @@
+namespace clumps
+
+// Public Blood API mirroring upstream `com.blamejared.clumps.api.*`:
+//   - `ClumpsConstants` (`CLUMPS_STORED_VALUES_KEY`, `LEGACY_CLUMPS_STORED_VALUES_KEY`)
+//   - `IValueEvent` / `ValueEvent`
+//   - `IRepairEvent` / `RepairEvent`
+//   - `ClumpsCommon.pickupXPEvent` (`PickupXpEvent`)
+//   - `IPlatformHelper.getRepairRatio` (`DEFAULT_REPAIR_RATIO`)
+//   - `ClumpsEvents` service + `DefaultClumpsEvents` layer
+
+/// Canonical mod ID and Minecraft resource namespace.
+pub const CLUMPS_MOD_ID: str = "clumps"
+
+/// Upstream `ClumpsConstants.CLUMPS_STORED_VALUES_KEY` NBT key name.
+pub const CLUMPS_STORED_VALUES_KEY: str = "ClumpsStoredValues"
+
+/// Upstream `ClumpsConstants.LEGACY_CLUMPS_STORED_VALUES_KEY` legacy NBT key name.
+pub const LEGACY_CLUMPS_STORED_VALUES_KEY: str = "clumpedMap"
+
+/// Default XP-to-durability repair ratio multiplier (`IPlatformHelper.getRepairRatio`).
+pub const DEFAULT_REPAIR_RATIO: f32 = 1.0f32
+
+/// Event fired once per distinct XP `value` bucket inside a clumped orb before
+/// repairing items or granting remaining XP (mirrors upstream `IValueEvent`).
+///
+/// For example, on `{5: 10}`, this fires once with `value = 5`. Returning `7`
+/// turns the bucket effectively into `{7: 10}`.
+@derive(Copy, Eq)
+pub struct ValueEvent {
+    /// Server player entity ID collecting the orb.
+    pub player_id: u32
+    /// Per-orb XP value for the current bucket.
+    pub value: i32
+}
+
+/// Event fired before vanilla Mending repairs a player's equipped items, allowing
+/// other mods to repair custom items first (mirrors upstream `IRepairEvent`).
+///
+/// Return any leftover XP (`0..=value`). Returning `value` unchanged runs vanilla
+/// Mending for that orb; returning a smaller value skips vanilla Mending for that
+/// orb and awards the leftover directly to the player.
+@derive(Copy, Eq)
+pub struct RepairEvent {
+    /// Server player entity ID whose items may be repaired.
+    pub player_id: u32
+    /// XP available from the current single orb.
+    pub value: i32
+}
+
+/// Cancellable event fired before a player collects a clumped XP orb
+/// (mirrors upstream `ClumpsCommon.pickupXPEvent`).
+@derive(Copy, Eq)
+pub struct PickupXpEvent {
+    /// Server player entity ID touching the orb.
+    pub player_id: u32
+    /// Live entity ID of the `ExperienceOrb`.
+    pub orb_id: u64
+    /// Exact 128-bit total XP stored in the orb before `ValueEvent`.
+    pub total_xp: XpTotal
+    /// Exact total count of merged positive-value orbs.
+    pub total_count: u64
+}
+
+/// Creates a `ValueEvent`.
+@budget(max_heap_allocs: 0)
+pub fn value_event_new(player_id: u32, value: i32) -> ValueEvent {
+    ValueEvent { player_id: player_id, value: value }
+}
+
+/// Creates a `RepairEvent`.
+@budget(max_heap_allocs: 0)
+pub fn repair_event_new(player_id: u32, value: i32) -> RepairEvent {
+    RepairEvent { player_id: player_id, value: value }
+}
+
+/// Creates a `PickupXpEvent`.
+@budget(max_heap_allocs: 0)
+pub fn pickup_xp_event_new(player_id: u32, orb_id: u64, total_xp: XpTotal, total_count: u64) -> PickupXpEvent {
+    PickupXpEvent {
+        player_id: player_id
+        orb_id: orb_id
+        total_xp: total_xp
+        total_count: total_count
+    }
+}
+
+/// Explicit Blood capability service for Clumps pickup, value, and repair listeners.
+/// Replaces upstream global mutable `ClumpsCommon.pickupXPEvent` and loader event buses.
+pub shareable service ClumpsEvents {
+    /// Returns `true` to veto pickup of the orb (leaving the orb untouched in the world).
+    fn on_pickup_xp(ev: PickupXpEvent) -> bool
+    /// Mutates the per-orb XP value for one distinct `(value, count)` bucket.
+    /// Negative return values are clamped to `0` by the engine.
+    fn on_value(ev: ValueEvent) -> i32
+    /// Returns `true` while a custom repair listener wants per-orb `on_repair` callbacks.
+    /// Returning `false` lets the engine fast-forward remaining orbs in `O(1)`.
+    fn has_repair_listener() -> bool
+    /// Performs optional pre-vanilla repair and returns leftover XP (clamped to `0..=ev.value`).
+    fn on_repair(ev: RepairEvent) -> i32
+}
+
+/// Default no-op `ClumpsEvents` layer used when no external listener is attached.
+pub layer DefaultClumpsEvents(): ClumpsEvents {
+    fn on_pickup_xp(_ev: PickupXpEvent) -> bool {
+        false
+    }
+    fn on_value(ev: ValueEvent) -> i32 {
+        ev.value
+    }
+    fn has_repair_listener() -> bool {
+        false
+    }
+    fn on_repair(ev: RepairEvent) -> i32 {
+        ev.value
+    }
+}

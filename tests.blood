@@ -1,0 +1,1676 @@
+namespace clumps
+
+// Comprehensive unit, `marrow.SimHost`, `SimOrbBackend`, `ClumpsEvents`, codec,
+// Mending, overflow, anti-exploit, rollback-atomicity, 10,000-step randomized
+// XP + Mending conservation, and `@budget(max_heap_allocs: 0)` tests.
+
+// ---------------------------------------------------------------------------
+// 1. Deterministic `SimOrbBackend` & `TestClumpsEvents` harnesses
+// ---------------------------------------------------------------------------
+
+priv struct FakeOrb {
+    pub snap: OrbSnapshot
+    pub has_data: bool
+    pub data: Vec<u8>
+}
+
+priv struct FakePlayer {
+    pub snap: PlayerSnapshot
+    pub xp_total: XpTotal
+    pub score: XpTotal
+    pub xp_cap: Option<u64>
+    pub slots: [MendingSlot; 6]
+    pub slot_count: u64
+    pub take_calls: u64
+    pub last_take_orb: u64
+    pub last_take_amount: i32
+    pub award_calls: u64
+}
+
+priv struct FakeWorld {
+    pub next_id: u64
+    pub rng: u64
+    pub orbs: Vec<FakeOrb>
+    pub players: Vec<FakePlayer>
+    pub fail_set_data: bool
+    pub fail_set_state: bool
+    pub fail_despawn: bool
+    pub take_after_despawn_violations: u64
+    pub total_mending_consumed: XpTotal
+    pub total_xp_awarded: XpTotal
+    pub total_xp_despawned: XpTotal
+    pub total_durability_repaired: u64
+}
+
+priv fn fake_world_new(seed: u64) -> FakeWorld {
+    FakeWorld {
+        next_id: 100u64
+        rng: seed
+        orbs: Vec.new<FakeOrb>()
+        players: Vec.new<FakePlayer>()
+        fail_set_data: false
+        fail_set_state: false
+        fail_despawn: false
+        take_after_despawn_violations: 0u64
+        total_mending_consumed: xp_zero()
+        total_xp_awarded: xp_zero()
+        total_xp_despawned: xp_zero()
+        total_durability_repaired: 0u64
+    }
+}
+
+priv fn empty_slot() -> MendingSlot {
+    MendingSlot {
+        slot_id: 0u16
+        damage: 0i32
+        max_damage: 0i32
+        has_repair_with_xp: false
+        durability_per_xp_num: 0u32
+        durability_per_xp_den: 1u32
+        repair_ratio: 1.0f32
+    }
+}
+
+priv fn fw_add_player(mut w: FakeWorld, id: u32, dim: i32, game_mode: u8, xp_cap: Option<u64>) {
+    w.players.push(FakePlayer {
+        snap: PlayerSnapshot {
+            player_id: id
+            dim: dim
+            alive: true
+            health: 20.0f32
+            game_mode: game_mode
+            take_xp_delay: 2i32
+        }
+        xp_total: xp_zero()
+        score: xp_zero()
+        xp_cap: xp_cap
+        slots: [empty_slot(); 6]
+        slot_count: 0u64
+        take_calls: 0u64
+        last_take_orb: 0u64
+        last_take_amount: 0i32
+        award_calls: 0u64
+    })
+}
+
+priv fn fw_find_orb(w: FakeWorld, id: u64) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < w.orbs.len() {
+        if w.orbs[i].snap.orb_id == id {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn fw_find_player(w: FakeWorld, id: u32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < w.players.len() {
+        if w.players[i].snap.player_id == id {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn fw_spawn_orb_raw(
+    mut w: FakeWorld,
+    dim: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    value: i32,
+    count: i32,
+    age: i32,
+) -> u64 {
+    let id: u64 = w.next_id
+    w.next_id += 1u64
+    w.orbs.push(FakeOrb {
+        snap: OrbSnapshot {
+            orb_id: id
+            dim: dim
+            alive: true
+            x: x
+            y: y
+            z: z
+            value: value
+            count: count
+            age: age
+            health: ORB_DEFAULT_HEALTH
+            tick_count: 0i32
+        }
+        has_data: false
+        data: Vec.new<u8>()
+    })
+    id
+}
+
+priv fn fw_alive_orb_count(w: FakeWorld) -> u64 {
+    let c: u64 = 0u64
+    let i: u64 = 0u64
+    while i < w.orbs.len() {
+        if w.orbs[i].snap.alive {
+            c += 1u64
+        }
+        i += 1u64
+    }
+    c
+}
+
+/// Computes exact XP remaining in all alive orbs in `w` from their persisted `CLMP`
+/// data (or vanilla `value * count` if un-clumped), matching real chunk persistence.
+priv fn fw_remaining_xp_from_disk(w: FakeWorld) -> XpTotal {
+    let acc: XpTotal = xp_zero()
+    let i: u64 = 0u64
+    while i < w.orbs.len() {
+        if w.orbs[i].snap.alive {
+            let oxp: XpTotal = if w.orbs[i].has_data {
+                match decode_orb_map(w.orbs[i].data.view_of()) {
+                    .Ok(m) => orb_map_total_xp(m),
+                    .Err(_) => xp_zero(),
+                }
+            } else {
+                orb_map_total_xp(orb_map_from_vanilla(w.orbs[i].snap.value, w.orbs[i].snap.count))
+            }
+            acc = xp_checked_add(acc, oxp) ?? acc
+        }
+        i += 1u64
+    }
+    acc
+}
+
+/// Simulates vanilla `ExperienceOrb.addAdditionalSaveData` + `readAdditionalSaveData`
+/// `i2s` signed-16-bit truncation of `Value`, plus fresh entity IDs on reload!
+priv fn truncate_i32_to_i16(v: i32) -> i32 {
+    let u: u64 = if v >= 0i32 {
+        v.to_u64() & 0xFFFFu64
+    } else {
+        ((0x1_0000i64 + (v.to_i64() % 0x1_0000i64)) % 0x1_0000i64).to_u64()
+    }
+    if u >= 0x8000u64 {
+        (u.to_i64() - 0x1_0000i64).to_i32()
+    } else {
+        u.to_i32()
+    }
+}
+
+priv fn fw_simulate_save_reload(mut w: FakeWorld) -> Vec<OrbSnapshot> {
+    let reloaded: Vec<FakeOrb> = Vec.new<FakeOrb>()
+    let snaps: Vec<OrbSnapshot> = Vec.new<OrbSnapshot>()
+    let i: u64 = 0u64
+    while i < w.orbs.len() {
+        if w.orbs[i].snap.alive {
+            let new_id: u64 = w.next_id
+            w.next_id += 1u64
+            let s: OrbSnapshot = w.orbs[i].snap
+            s.orb_id = new_id
+            // Vanilla writes `Value` as `putShort((short) getValue())` (`i2s`)!
+            s.value = truncate_i32_to_i16(s.value)
+            s.age = truncate_i32_to_i16(s.age)
+            s.count = if s.count > 0i32 { s.count } else { 1i32 }
+            s.tick_count = 0i32
+            let dcopy: Vec<u8> = Vec.with_capacity<u8>(w.orbs[i].data.len())
+            let j: u64 = 0u64
+            while j < w.orbs[i].data.len() {
+                dcopy.push(w.orbs[i].data[j])
+                j += 1u64
+            }
+            snaps.push(s)
+            reloaded.push(FakeOrb {
+                snap: s
+                has_data: w.orbs[i].has_data
+                data: move dcopy
+            })
+        }
+        i += 1u64
+    }
+    w.orbs = move reloaded
+    snaps
+}
+
+priv fn copy_slice_to_vec(src: [u8]) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity<u8>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        v.push(src[i])
+        i += 1u64
+    }
+    v
+}
+
+priv layer SimOrbBackend(state: std.sync.Shared<std.sync.Mutex<FakeWorld>>): OrbBackend {
+    fn player_snapshot(player_id: u32) -> Option<PlayerSnapshot> {
+        std.sync.Shared.with_mutex<FakeWorld, Option<PlayerSnapshot>>(state, |mut w: FakeWorld| -> Option<PlayerSnapshot> {
+            let .Some(i) = fw_find_player(w, player_id) else { return .None }
+            .Some(w.players[i].snap)
+        })
+    }
+    fn orb_snapshot(orb_id: u64) -> Option<OrbSnapshot> {
+        std.sync.Shared.with_mutex<FakeWorld, Option<OrbSnapshot>>(state, |mut w: FakeWorld| -> Option<OrbSnapshot> {
+            let .Some(i) = fw_find_orb(w, orb_id) else { return .None }
+            .Some(w.orbs[i].snap)
+        })
+    }
+    fn set_orb_state(orb_id: u64, value: i32, count: i32, age: i32) -> bool {
+        std.sync.Shared.with_mutex<FakeWorld, bool>(state, |mut w: FakeWorld| -> bool {
+            if w.fail_set_state { return false }
+            let .Some(i) = fw_find_orb(w, orb_id) else { return false }
+            if !w.orbs[i].snap.alive { return false }
+            w.orbs[i].snap.value = value
+            w.orbs[i].snap.count = count
+            w.orbs[i].snap.age = age
+            true
+        })
+    }
+    fn get_orb_data(orb_id: u64, mut out: [u8]) -> i64 {
+        let copied: (i64, Vec<u8>) = std.sync.Shared.with_mutex<FakeWorld, (i64, Vec<u8>)>(state, |mut w: FakeWorld| -> (i64, Vec<u8>) {
+            let .Some(i) = fw_find_orb(w, orb_id) else { return (-1i64, Vec.new<u8>()) }
+            if !w.orbs[i].has_data { return (-1i64, Vec.new<u8>()) }
+            let len: u64 = w.orbs[i].data.len()
+            (len.to_i64(), copy_slice_to_vec(w.orbs[i].data.view_of()))
+        })
+        let (rc, bytes): (i64, Vec<u8>) = move copied
+        if rc < 0i64 {
+            return rc
+        }
+        let n: u64 = if bytes.len() < out.len() { bytes.len() } else { out.len() }
+        let k: u64 = 0u64
+        while k < n {
+            out[k] = bytes[k]
+            k += 1u64
+        }
+        rc
+    }
+    fn set_orb_data(orb_id: u64, data: [u8]) -> bool {
+        let owned: Vec<u8> = copy_slice_to_vec(data)
+        std.sync.Shared.with_mutex<FakeWorld, bool>(state, |mut w: FakeWorld| -> bool {
+            if w.fail_set_data { return false }
+            let .Some(i) = fw_find_orb(w, orb_id) else { return false }
+            if !w.orbs[i].snap.alive { return false }
+            if owned.len() == 0u64 {
+                w.orbs[i].has_data = false
+                w.orbs[i].data.clear()
+            } else {
+                w.orbs[i].has_data = true
+                w.orbs[i].data = copy_slice_to_vec(owned.view_of())
+            }
+            true
+        })
+    }
+    fn despawn_orb(orb_id: u64) -> bool {
+        std.sync.Shared.with_mutex<FakeWorld, bool>(state, |mut w: FakeWorld| -> bool {
+            if w.fail_despawn { return false }
+            let .Some(i) = fw_find_orb(w, orb_id) else { return false }
+            if !w.orbs[i].snap.alive { return false }
+            w.orbs[i].snap.alive = false
+            true
+        })
+    }
+    fn spawn_orb(dim: i32, x: f64, y: f64, z: f64, value: i32) -> Option<u64> {
+        std.sync.Shared.with_mutex<FakeWorld, Option<u64>>(state, |mut w: FakeWorld| -> Option<u64> {
+            .Some(fw_spawn_orb_raw(mut w, dim, x, y, z, value, 1i32, 0i32))
+        })
+    }
+    fn set_player_xp_delay(player_id: u32, ticks: i32) -> bool {
+        std.sync.Shared.with_mutex<FakeWorld, bool>(state, |mut w: FakeWorld| -> bool {
+            let .Some(i) = fw_find_player(w, player_id) else { return false }
+            w.players[i].snap.take_xp_delay = ticks
+            true
+        })
+    }
+    fn player_take_orb(player_id: u32, orb_id: u64, amount: i32) -> bool {
+        std.sync.Shared.with_mutex<FakeWorld, bool>(state, |mut w: FakeWorld| -> bool {
+            let .Some(oi) = fw_find_orb(w, orb_id) else {
+                w.take_after_despawn_violations += 1u64
+                return false
+            }
+            if !w.orbs[oi].snap.alive {
+                w.take_after_despawn_violations += 1u64
+                return false
+            }
+            let .Some(pi) = fw_find_player(w, player_id) else { return false }
+            w.players[pi].take_calls += 1u64
+            w.players[pi].last_take_orb = orb_id
+            w.players[pi].last_take_amount = amount
+            true
+        })
+    }
+    fn repair_player_items_batch(player_id: u32, value: i32, count: u64) -> BatchRepairResult {
+        std.sync.Shared.with_mutex<FakeWorld, BatchRepairResult>(state, |mut w: FakeWorld| -> BatchRepairResult {
+            let .Some(pi) = fw_find_player(w, player_id) else {
+                return BatchRepairResult {
+                    consumed: xp_zero()
+                    leftover: if value > 0i32 { xp_mul_u64(value.to_u64(), count) } else { xp_zero() }
+                    durability_repaired: 0u64
+                    any_damaged_remaining: false
+                }
+            }
+            let sc: u64 = w.players[pi].slot_count
+            let local: [MendingSlot; 6] = w.players[pi].slots
+            let rng: u64 = w.rng
+            let res: BatchRepairResult = repair_slots_batch(mut local[0u64..sc], value, count, mut rng)
+            w.rng = rng
+            w.players[pi].slots = local
+            w.total_mending_consumed = xp_checked_add(w.total_mending_consumed, res.consumed) ?? w.total_mending_consumed
+            w.total_durability_repaired += res.durability_repaired
+            res
+        })
+    }
+    fn award_xp_points(player_id: u32, amount: i32) -> i32 {
+        std.sync.Shared.with_mutex<FakeWorld, i32>(state, |mut w: FakeWorld| -> i32 {
+            if amount <= 0i32 { return 0i32 }
+            let .Some(pi) = fw_find_player(w, player_id) else { return 0i32 }
+            let want: u64 = amount.to_u64()
+            let acc: u64 = match w.players[pi].xp_cap {
+                .None => want,
+                .Some(cap) => {
+                    let cur: u64 = xp_to_u64(w.players[pi].xp_total) ?? cap
+                    if cur >= cap { 0u64 } else if want > cap - cur { cap - cur } else { want }
+                },
+            }
+            if acc > 0u64 {
+                w.players[pi].xp_total = xp_checked_add_u64(w.players[pi].xp_total, acc) ?? w.players[pi].xp_total
+                // Mirrors `Player.giveExperiencePoints` calling `increaseScore(amount)`.
+                w.players[pi].score = xp_checked_add_u64(w.players[pi].score, acc) ?? w.players[pi].score
+                w.players[pi].award_calls += 1u64
+                w.total_xp_awarded = xp_checked_add_u64(w.total_xp_awarded, acc) ?? w.total_xp_awarded
+            }
+            acc.to_i32()
+        })
+    }
+    fn query_orbs_in_box(dim: i32, area: Aabb, mut out: [u64]) -> u64 {
+        let cap: u64 = out.len()
+        let hits: Vec<u64> = std.sync.Shared.with_mutex<FakeWorld, Vec<u64>>(state, |mut w: FakeWorld| -> Vec<u64> {
+            let v: Vec<u64> = Vec.new<u64>()
+            let i: u64 = 0u64
+            while i < w.orbs.len() && v.len() < cap {
+                let s: OrbSnapshot = w.orbs[i].snap
+                if s.alive && s.dim == dim {
+                    let bb: Aabb = orb_bounding_box(s.x, s.y, s.z)
+                    if aabb_intersects(area, bb) {
+                        v.push(s.orb_id)
+                    }
+                }
+                i += 1u64
+            }
+            v
+        })
+        let k: u64 = 0u64
+        while k < hits.len() {
+            out[k] = hits[k]
+            k += 1u64
+        }
+        hits.len()
+    }
+}
+
+priv struct EventLog {
+    pub cancel_pickup: bool
+    pub pickup_calls: u64
+    pub value_calls: u64
+    pub value_add: i32
+    pub value_force_neg: bool
+    pub repair_active: bool
+    pub repair_budget: i32
+    pub repair_calls: u64
+    pub repair_try_dupe: bool
+    pub repair_try_neg: bool
+    pub repair_stay_active: bool
+}
+
+priv fn event_log_new() -> EventLog {
+    EventLog {
+        cancel_pickup: false
+        pickup_calls: 0u64
+        value_calls: 0u64
+        value_add: 0i32
+        value_force_neg: false
+        repair_active: false
+        repair_budget: 0i32
+        repair_calls: 0u64
+        repair_try_dupe: false
+        repair_try_neg: false
+        repair_stay_active: false
+    }
+}
+
+priv layer TestClumpsEvents(state: std.sync.Shared<std.sync.Mutex<EventLog>>): ClumpsEvents {
+    fn on_pickup_xp(_ev: PickupXpEvent) -> bool {
+        std.sync.Shared.with_mutex<EventLog, bool>(state, |mut l: EventLog| -> bool {
+            l.pickup_calls += 1u64
+            l.cancel_pickup
+        })
+    }
+    fn on_value(ev: ValueEvent) -> i32 {
+        std.sync.Shared.with_mutex<EventLog, i32>(state, |mut l: EventLog| -> i32 {
+            l.value_calls += 1u64
+            if l.value_force_neg { return -50i32 }
+            ev.value + l.value_add
+        })
+    }
+    fn has_repair_listener() -> bool {
+        std.sync.Shared.with_mutex<EventLog, bool>(state, |mut l: EventLog| -> bool {
+            l.repair_active && (l.repair_budget > 0i32 || l.repair_stay_active || l.repair_try_dupe || l.repair_try_neg)
+        })
+    }
+    fn on_repair(ev: RepairEvent) -> i32 {
+        std.sync.Shared.with_mutex<EventLog, i32>(state, |mut l: EventLog| -> i32 {
+            l.repair_calls += 1u64
+            if l.repair_try_dupe {
+                l.repair_try_dupe = false
+                return ev.value + 999i32
+            }
+            if l.repair_try_neg {
+                l.repair_try_neg = false
+                return -10i32
+            }
+            if l.repair_budget <= 0i32 {
+                return ev.value
+            }
+            let take: i32 = if l.repair_budget < ev.value { l.repair_budget } else { ev.value }
+            l.repair_budget -= take
+            ev.value - take
+        })
+    }
+}
+
+priv fn make_world(seed: u64) -> std.sync.Shared<std.sync.Mutex<FakeWorld>> {
+    std.sync.Shared.new_mutex<FakeWorld>(fake_world_new(seed))
+}
+
+priv fn make_events() -> std.sync.Shared<std.sync.Mutex<EventLog>> {
+    std.sync.Shared.new_mutex<EventLog>(event_log_new())
+}
+
+// ---------------------------------------------------------------------------
+// 2. Math, 128-bit `XpTotal`, vanilla constants, AABB, and cadence tests
+// ---------------------------------------------------------------------------
+
+test "xp_total_128bit_arithmetic_and_boundaries" {
+    assert xp_is_zero(xp_zero())
+    assert !xp_is_zero(xp_from_u64(1u64))
+
+    // U64_MAX * U64_MAX = (2^64 - 1)^2 = (2^64 - 2) * 2^64 + 1
+    let max_sq: XpTotal = xp_mul_u64(U64_MAX, U64_MAX)
+    assert max_sq.hi == U64_MAX - 1u64
+    assert max_sq.lo == 1u64
+
+    // Carry across 64-bit boundary
+    let sum: XpTotal = xp_checked_add(xp_from_u64(U64_MAX), xp_from_u64(5u64)) ?? xp_zero()
+    assert sum.hi == 1u64 && sum.lo == 4u64
+    assert xp_checked_sub(sum, xp_from_u64(5u64)) == .Some(xp_from_u64(U64_MAX))
+    assert xp_checked_sub(xp_from_u64(4u64), xp_from_u64(5u64)) is .None
+
+    // Overflow at 2^128 - 1
+    let top: XpTotal = XpTotal { hi: U64_MAX, lo: U64_MAX }
+    assert xp_checked_add_u64(top, 1u64) is .None
+    assert xp_checked_add_u64(top, 0u64) == .Some(top)
+
+    // Exact division of I32_MAX * U64_MAX by I32_MAX
+    let cap: XpTotal = xp_mul_u64(I32_MAX_U64, U64_MAX)
+    assert xp_div_rem_u32(cap, I32_MAX.to_u32()) == .Some((U64_MAX, 0u32))
+    let cap_minus_1: XpTotal = xp_checked_sub(cap, xp_from_u64(1u64)) ?? xp_zero()
+    assert xp_div_rem_u32(cap_minus_1, I32_MAX.to_u32()) == .Some((U64_MAX - 1u64, (I32_MAX - 1i32).to_u32()))
+    assert xp_div_rem_u32(cap, 0u32) is .None
+    assert xp_div_rem_u32(XpTotal { hi: I32_MAX_U64, lo: 0u64 }, I32_MAX.to_u32()) is .None
+
+    // Saturation to i32
+    assert xp_sat_i32(xp_from_u64(42u64)) == 42i32
+    assert xp_sat_i32(xp_from_u64(I32_MAX_U64)) == I32_MAX
+    assert xp_sat_i32(xp_from_u64(I32_MAX_U64 + 1u64)) == I32_MAX
+    assert xp_sat_i32(XpTotal { hi: 1u64, lo: 0u64 }) == I32_MAX
+}
+
+test "vanilla_split_icon_cadence_level_and_aabb" {
+    let tiers: [i32; 11] = [1i32, 3i32, 7i32, 17i32, 37i32, 73i32, 149i32, 307i32, 617i32, 1237i32, 2477i32]
+    assert experience_split_value(0i32) == 0i32
+    assert experience_split_value(-5i32) == 0i32
+    assert orb_icon_for_value(-100i32) == 0u8
+    assert orb_icon_for_value(0i32) == 0u8
+    assert orb_icon_for_value(2i32) == 0u8
+    let i: u64 = 0u64
+    while i < 11u64 {
+        let t: i32 = tiers[i]
+        assert experience_split_value(t) == t
+        assert orb_icon_for_value(t) == i.to_u8()
+        if i > 0u64 {
+            assert orb_icon_for_value(t - 1i32) == (i - 1u64).to_u8()
+            assert experience_split_value(t - 1i32) == tiers[i - 1u64]
+        }
+        i += 1u64
+    }
+    assert experience_split_value(I32_MAX) == 2477i32
+    assert orb_icon_for_value(I32_MAX) == 10u8
+
+    // `tickCount % 20 == 1`
+    assert !should_scan_merges(0i32)
+    assert should_scan_merges(1i32)
+    assert !should_scan_merges(2i32)
+    assert !should_scan_merges(20i32)
+    assert should_scan_merges(21i32)
+    assert should_scan_merges(41i32)
+    assert !should_scan_merges(-19i32)
+
+    // `Player.getXpNeededForNextLevel`
+    assert xp_needed_for_next_level(0i32) == 7i32
+    assert xp_needed_for_next_level(14i32) == 35i32
+    assert xp_needed_for_next_level(15i32) == 37i32
+    assert xp_needed_for_next_level(29i32) == 107i32
+    assert xp_needed_for_next_level(30i32) == 112i32
+    assert xp_needed_for_next_level(I32_MAX) == I32_MAX
+
+    // AABB geometry: 0.5x0.5x0.5 orb inflated by 0.5 => [-0.75, 0.75] x [-0.5, 1.0] x [-0.75, 0.75]
+    let b0: Aabb = orb_scan_box(orb_bounding_box(0.0f64, 64.0f64, 0.0f64))
+    let near: Aabb = orb_bounding_box(0.99f64, 64.0f64, 0.0f64) // min_x = 0.74 < 0.75
+    let edge: Aabb = orb_bounding_box(1.0f64, 64.0f64, 0.0f64)  // min_x = 0.75 == 0.75 (strict)
+    assert aabb_intersects(b0, near)
+    assert !aabb_intersects(b0, edge)
+
+    let sb: Aabb = orb_spawn_merge_box(0.0f64, 64.0f64, 0.0f64)
+    assert sb.min_x == -0.5f64 && sb.max_x == 0.5f64
+    assert sb.min_y == 63.5f64 && sb.max_y == 64.5f64
+}
+
+// ---------------------------------------------------------------------------
+// 3. `OrbMap` inline, spill, `MAX_BUCKETS`, overflow, and zero-alloc tests
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn run_zero_alloc_hot_path() -> (u32, i32, u64) {
+    let tiers: [i32; 11] = [2477i32, 1i32, 617i32, 7i32, 149i32, 3i32, 1237i32, 37i32, 307i32, 17i32, 73i32]
+    let a: OrbMap = orb_map_new()
+    let b: OrbMap = orb_map_new()
+    let i: u64 = 0u64
+    while i < 11u64 {
+        assert orb_map_add_inline(mut a, tiers[i], 3u64)
+        assert orb_map_add_inline(mut b, tiers[10u64 - i], 2u64)
+        i += 1u64
+    }
+    assert orb_map_merge_inline(mut a, b)
+    assert orb_map_check_invariants(a)
+    let res: ResolvedOrb = orb_map_resolve(a)
+    let buf: [u8; 204] = [0u8; 204]
+    let n: u64 = encode_orb_map_into(a, mut buf) ?? 0u64
+    assert n == 12u64 + 11u64 * 12u64
+    let decoded: OrbMap = match decode_orb_map_inline(buf[0u64..n]) {
+        .Ok(m) => m,
+        .Err(_) => orb_map_new(),
+    }
+    assert orb_map_eq(a, decoded)
+
+    let slots: [MendingSlot; 4] = [
+        mending_slot_vanilla(0u16, 100i32, 500i32),
+        mending_slot_vanilla(1u16, 55i32, 500i32),
+        mending_slot_vanilla(2u16, 0i32, 500i32),
+        mending_slot_vanilla(3u16, 1i32, 500i32),
+    ]
+    let rng: u64 = 0x1234_5678_9ABC_DEF0u64
+    let br: BatchRepairResult = repair_slots_batch(mut slots, 17i32, 1000000u64, mut rng)
+    assert xp_checked_add(br.consumed, br.leftover) == .Some(xp_mul_u64(17u64, 1000000u64))
+    (crc32c(buf[0u64..n]), res.display_value, br.durability_repaired)
+}
+
+test "zero_alloc_hot_paths_budget" {
+    let (_crc, dv, dur): (u32, i32, u64) = run_zero_alloc_hot_path()
+    // Sum of all 11 vanilla tiers = 1+3+7+17+37+73+149+307+617+1237+2477 = 4925; * 5 = 24625.
+    assert dv == 24625i32
+    assert dur == 156u64
+}
+
+test "orb_map_inline_spill_capacity_and_overflow" {
+    // Empty map resolves to 0 (NOT 1 like upstream's `.orElse(1)` bug).
+    let empty: OrbMap = orb_map_new()
+    let er: ResolvedOrb = orb_map_resolve(empty)
+    assert er.display_value == 0i32 && er.display_count == 1i32 && er.icon == 0u8 && !er.non_empty
+
+    // Non-positive vanilla values do not fabricate XP; `Count > 1` is preserved.
+    assert orb_map_is_empty(orb_map_from_vanilla(0i32, 5i32))
+    assert orb_map_is_empty(orb_map_from_vanilla(-10i32, 5i32))
+    assert orb_map_is_empty(orb_map_from_vanilla(10i32, 0i32))
+    let v10: OrbMap = orb_map_from_vanilla(5i32, 10i32)
+    assert orb_map_total_xp(v10) == xp_from_u64(50u64)
+    assert orb_map_total_count(v10) == 10u64
+
+    // Spill past 16 buckets with out-of-order insertions (including shifting into inline[0]).
+    let m: OrbMap = orb_map_new()
+    let k: i32 = 200i32
+    while k >= 2i32 {
+        assert orb_map_add(mut m, k, 2u64)
+        k -= 2i32
+    }
+    assert orb_map_len(m) == 100u64
+    assert orb_map_is_spilled(m)
+    assert orb_map_add(mut m, 1i32, 7u64)
+    assert orb_map_add(mut m, 101i32, 3u64)
+    assert orb_map_add(mut m, 500i32, 1u64)
+    assert orb_map_check_invariants(m)
+    assert orb_map_count_of(m, 1i32) == 7u64
+    assert orb_map_count_of(m, 100i32) == 2u64
+    assert orb_map_count_of(m, 101i32) == 3u64
+    assert orb_map_count_of(m, 500i32) == 1u64
+    assert orb_map_count_of(m, 99i32) == 0u64
+
+    // Merge two spilled maps with overlapping and disjoint keys.
+    let m2: OrbMap = orb_map_new()
+    let j: i32 = 1i32
+    while j <= 50i32 {
+        assert orb_map_add(mut m2, j * 3i32, 4u64)
+        j += 1i32
+    }
+    let exp_xp: XpTotal = xp_checked_add(orb_map_total_xp(m), orb_map_total_xp(m2)) ?? xp_zero()
+    let exp_cnt: u64 = orb_map_total_count(m) + orb_map_total_count(m2)
+    assert orb_map_merge(mut m, m2)
+    assert orb_map_check_invariants(m)
+    assert orb_map_total_xp(m) == exp_xp
+    assert orb_map_total_count(m) == exp_cnt
+
+    // `i32::MAX` boundary: 2 orbs of `I32_MAX` stay exact, display saturates at `I32_MAX` (icon 10).
+    let big: OrbMap = orb_map_from_vanilla(I32_MAX, 1i32)
+    assert orb_map_add(mut big, I32_MAX, 1u64)
+    let br: ResolvedOrb = orb_map_resolve(big)
+    assert br.total_xp == xp_from_u64(I32_MAX_U64 * 2u64)
+    assert br.display_value == I32_MAX
+    assert br.display_count == 2i32
+    assert br.icon == 10u8
+    assert br.non_empty
+
+    // `u64::MAX` count overflow is rejected atomically.
+    let full_c: OrbMap = orb_map_new()
+    assert orb_map_add(mut full_c, I32_MAX, U64_MAX)
+    assert !orb_map_add(mut full_c, 1i32, 1u64)
+    assert !orb_map_add(mut full_c, I32_MAX, 1u64)
+    assert orb_map_total_count(full_c) == U64_MAX
+    assert orb_map_check_invariants(full_c)
+
+    // `MAX_BUCKETS` (4096) enforced atomically.
+    let maxm: OrbMap = orb_map_new()
+    let v: i32 = 1i32
+    while v <= 4096i32 {
+        assert orb_map_add(mut maxm, v, 1u64)
+        v += 1i32
+    }
+    assert orb_map_len(maxm) == MAX_BUCKETS
+    assert !orb_map_add(mut maxm, 4097i32, 1u64)
+    assert orb_map_add(mut maxm, 4096i32, 5u64) // existing key still allowed
+    assert orb_map_len(maxm) == MAX_BUCKETS
+    let extra: OrbMap = orb_map_from_vanilla(9999i32, 1i32)
+    assert !orb_map_merge(mut maxm, extra)
+    assert orb_map_check_invariants(maxm)
+}
+
+// ---------------------------------------------------------------------------
+// 4. `CLMP` v1 binary codec & upstream JSON codec tests (fail-closed)
+// ---------------------------------------------------------------------------
+
+priv fn fix_test_crc(mut buf: [u8]) {
+    let n: u64 = buf.len()
+    let c0: u32 = crc32c_feed_test(0xFFFF_FFFFu32, buf[0u64..8u64])
+    let c1: u32 = crc32c_feed_test(c0, buf[12u64..n]) ^ 0xFFFF_FFFFu32
+    buf[8u64] = (c1 & 0xFFu32).to_u8()
+    buf[9u64] = ((c1 >> 8u32) & 0xFFu32).to_u8()
+    buf[10u64] = ((c1 >> 16u32) & 0xFFu32).to_u8()
+    buf[11u64] = ((c1 >> 24u32) & 0xFFu32).to_u8()
+}
+
+priv fn crc32c_feed_test(init: u32, data: [u8]) -> u32 {
+    let crc: u32 = init
+    let i: u64 = 0u64
+    while i < data.len() {
+        crc = crc ^ data[i].to_u32()
+        let b: u32 = 0u32
+        while b < 8u32 {
+            crc = if (crc & 1u32) != 0u32 { (crc >> 1u32) ^ 0x82F6_3B78u32 } else { crc >> 1u32 }
+            b += 1u32
+        }
+        i += 1u64
+    }
+    crc
+}
+
+test "codec_crc32c_roundtrip_and_corrupt_rejection" {
+    // Standard RFC 3720 / Castagnoli CRC-32C check vector: "123456789" -> 0xE3069283.
+    let vec_bytes: Vec<u8> = std.bytes.of_str("123456789")
+    assert crc32c(vec_bytes.view_of()) == 0xE306_9283u32
+
+    // Empty round-trip.
+    let empty: OrbMap = orb_map_new()
+    let eb: Vec<u8> = encode_orb_map(empty)
+    assert eb.len() == CLMP_HEADER_BYTES
+    assert (match decode_orb_map(eb.view_of()) { .Ok(m) => orb_map_is_empty(m), .Err(_) => false })
+
+    // Spilled round-trip (64 buckets including I32_MAX and large u64 count).
+    let m: OrbMap = orb_map_new()
+    let i: i32 = 1i32
+    while i <= 63i32 {
+        assert orb_map_add(mut m, i * 13i32, (i.to_u64()) * 1000u64)
+        i += 1i32
+    }
+    assert orb_map_add(mut m, I32_MAX, 5_000_000_000u64)
+    let raw: Vec<u8> = encode_orb_map(m)
+    assert raw.len() == 12u64 + 64u64 * 12u64
+    assert (match decode_orb_map(raw.view_of()) { .Ok(d) => orb_map_eq(m, d), .Err(_) => false })
+    assert (match decode_orb_map_inline(raw.view_of()) { .Err(e) => e == .TooManyEntries, .Ok(_) => false })
+
+    // Truncated at every prefix length.
+    let p: u64 = 0u64
+    while p < 24u64 {
+        let r: Result<OrbMap, CodecError> = decode_orb_map(raw.view_of()[0u64..p])
+        if p < CLMP_HEADER_BYTES {
+            assert (match r { .Err(e) => e == .Truncated, .Ok(_) => false })
+        } else {
+            assert (match r { .Err(e) => e == .LengthMismatch, .Ok(_) => false })
+        }
+        p += 1u64
+    }
+
+    // Trailing garbage byte rejected.
+    let trailing: Vec<u8> = copy_slice_to_vec(raw.view_of())
+    trailing.push(0u8)
+    assert (match decode_orb_map(trailing.view_of()) { .Err(e) => e == .LengthMismatch, .Ok(_) => false })
+
+    // Single-bit flip in payload triggers BadChecksum.
+    let flipped: Vec<u8> = copy_slice_to_vec(raw.view_of())
+    flipped[20u64] = flipped[20u64] ^ 0x01u8
+    assert (match decode_orb_map(flipped.view_of()) { .Err(e) => e == .BadChecksum, .Ok(_) => false })
+
+    // Bad magic, version, flags, entry count > MAX_BUCKETS.
+    let hdr: [u8; 12] = [0x43u8, 0x4Cu8, 0x4Du8, 0x50u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    hdr[0u64] = 0x58u8
+    assert (match decode_orb_map(hdr) { .Err(e) => e == .BadMagic, .Ok(_) => false })
+    hdr[0u64] = 0x43u8
+    hdr[4u64] = 2u8
+    assert (match decode_orb_map(hdr) { .Err(e) => e == .UnsupportedVersion, .Ok(_) => false })
+    hdr[4u64] = 1u8
+    hdr[5u64] = 1u8
+    assert (match decode_orb_map(hdr) { .Err(e) => e == .BadFlags, .Ok(_) => false })
+    hdr[5u64] = 0u8
+    hdr[6u64] = 0x01u8
+    hdr[7u64] = 0x10u8 // 4097
+    assert (match decode_orb_map(hdr) { .Err(e) => e == .TooManyEntries, .Ok(_) => false })
+
+    // Forged-CRC semantic errors: value=0, negative value, count=0, duplicate/unsorted, overflow.
+    let one: [u8; 24] = [0u8; 24]
+    one[0u64] = 0x43u8
+    one[1u64] = 0x4Cu8
+    one[2u64] = 0x4Du8
+    one[3u64] = 0x50u8
+    one[4u64] = 1u8
+    one[6u64] = 1u8
+    one[16u64] = 1u8 // count = 1, value = 0
+    fix_test_crc(mut one)
+    assert (match decode_orb_map(one) { .Err(e) => e == .InvalidValue, .Ok(_) => false })
+    one[15u64] = 0x80u8 // value = i32::MIN
+    fix_test_crc(mut one)
+    assert (match decode_orb_map(one) { .Err(e) => e == .InvalidValue, .Ok(_) => false })
+    one[15u64] = 0u8
+    one[12u64] = 5u8
+    one[16u64] = 0u8 // count = 0
+    fix_test_crc(mut one)
+    assert (match decode_orb_map(one) { .Err(e) => e == .InvalidCount, .Ok(_) => false })
+
+    let two: [u8; 36] = [0u8; 36]
+    two[0u64] = 0x43u8
+    two[1u64] = 0x4Cu8
+    two[2u64] = 0x4Du8
+    two[3u64] = 0x50u8
+    two[4u64] = 1u8
+    two[6u64] = 2u8
+    two[12u64] = 5u8
+    two[16u64] = 1u8
+    two[24u64] = 5u8 // duplicate key 5
+    two[28u64] = 1u8
+    fix_test_crc(mut two)
+    assert (match decode_orb_map(two) { .Err(e) => e == .UnsortedOrDuplicate, .Ok(_) => false })
+    two[24u64] = 3u8 // unsorted 5, 3
+    fix_test_crc(mut two)
+    assert (match decode_orb_map(two) { .Err(e) => e == .UnsortedOrDuplicate, .Ok(_) => false })
+    two[24u64] = 7u8
+    let b: u64 = 16u64
+    while b < 24u64 {
+        two[b] = 0xFFu8 // count = U64_MAX
+        b += 1u64
+    }
+    two[28u64] = 1u8 // total_count overflows u64
+    fix_test_crc(mut two)
+    assert (match decode_orb_map(two) { .Err(e) => e == .Overflow, .Ok(_) => false })
+
+    // 200 random garbage blobs never trap.
+    let rng: u64 = 0xDEAD_BEEF_0000_0001u64
+    let g: [u8; 64] = [0u8; 64]
+    let t: u32 = 0u32
+    while t < 200u32 {
+        let len: u64 = splitmix64_next(mut rng) % 64u64
+        let k: u64 = 0u64
+        while k < len {
+            g[k] = (splitmix64_next(mut rng) & 0xFFu64).to_u8()
+            k += 1u64
+        }
+        let _r: Result<OrbMap, CodecError> = decode_orb_map(g[0u64..len])
+        t += 1u32
+    }
+}
+
+test "codec_upstream_json_map_parity_and_rejection" {
+    assert CLUMPS_STORED_VALUES_KEY == "ClumpsStoredValues"
+    assert LEGACY_CLUMPS_STORED_VALUES_KEY == "clumpedMap"
+
+    let m: OrbMap = orb_map_new()
+    assert orb_map_add(mut m, 7i32, 2u64)
+    assert orb_map_add(mut m, 3i32, 5u64)
+    let js: str = encode_orb_map_json(m)
+    assert js == "{\"3\":5,\"7\":2}"
+    let jb: Vec<u8> = std.bytes.of_str(" { \"7\" : 2 , \"3\" : 5 } ")
+    assert (match decode_orb_map_json(jb.view_of()) { .Ok(d) => orb_map_eq(m, d), .Err(_) => false })
+
+    // Upstream 0-value orb `{"0": 1}` imports as empty 0-XP map; duplicate `"0"` rejected.
+    let z0: Vec<u8> = std.bytes.of_str("{\"0\":1}")
+    assert (match decode_orb_map_json(z0.view_of()) { .Ok(d) => orb_map_is_empty(d), .Err(_) => false })
+    let zd: Vec<u8> = std.bytes.of_str("{\"0\":1,\"0\":2}")
+    assert (match decode_orb_map_json(zd.view_of()) { .Err(e) => e == .UnsortedOrDuplicate, .Ok(_) => false })
+
+    let bads: [str; 12] = [
+        "",
+        "{",
+        "{}x",
+        "{\"abc\":1}",
+        "{\"-5\":1}",
+        "{\"5\":0}",
+        "{\"5\":-1}",
+        "{\"5\":1,}",
+        "{\"5\":1,\"5\":2}",
+        "{\"05\":1}",
+        "{\"2147483648\":1}",
+        "{\"5\":18446744073709551616}",
+    ]
+    let i: u64 = 0u64
+    while i < 12u64 {
+        let bb: Vec<u8> = std.bytes.of_str(bads[i])
+        assert decode_orb_map_json(bb.view_of()).is_err()
+        i += 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Mending (`REPAIR_WITH_XP`) parity, overflow, and `O(1)` fast-forward tests
+// ---------------------------------------------------------------------------
+
+test "mending_exact_vanilla_math_and_overflow_safety" {
+    let rng: u64 = 42u64
+
+    // amount = 10, damage = 6 -> xp_to_repair = 20, to_repair = 6, consumed = 6*10/20 = 3, leftover = 7.
+    let s1: [MendingSlot; 1] = [mending_slot_vanilla(0u16, 6i32, 100i32)]
+    let r1: RepairOutcome = repair_slots_once(mut s1, 10i32, mut rng)
+    assert s1[0u64].damage == 0i32 && r1.consumed == 3i32 && r1.leftover == 7i32 && !r1.any_damaged_remaining
+
+    // Odd damage: amount = 10, damage = 5 -> consumed = 5*10/20 = 2, leftover = 8 (vanilla floor div).
+    let s2: [MendingSlot; 1] = [mending_slot_vanilla(0u16, 5i32, 100i32)]
+    let r2: RepairOutcome = repair_slots_once(mut s2, 10i32, mut rng)
+    assert s2[0u64].damage == 0i32 && r2.consumed == 2i32 && r2.leftover == 8i32
+
+    // damage = 1, amount = 1 across 3 slots: repairs all 3 iteratively, leftover = 1 (exact vanilla).
+    let s3: [MendingSlot; 3] = [
+        mending_slot_vanilla(0u16, 1i32, 100i32),
+        mending_slot_vanilla(1u16, 1i32, 100i32),
+        mending_slot_vanilla(2u16, 1i32, 100i32),
+    ]
+    let r3: RepairOutcome = repair_slots_once(mut s3, 1i32, mut rng)
+    assert s3[0u64].damage == 0i32 && s3[1u64].damage == 0i32 && s3[2u64].damage == 0i32
+    assert r3.consumed == 0i32 && r3.leftover == 1i32 && r3.durability_repaired == 3u64
+
+    // Partial repair: amount = 3, damage = 100 -> repairs 6, consumed = 3, leftover = 0.
+    let s4: [MendingSlot; 1] = [mending_slot_vanilla(0u16, 100i32, 200i32)]
+    let r4: RepairOutcome = repair_slots_once(mut s4, 3i32, mut rng)
+    assert s4[0u64].damage == 94i32 && r4.consumed == 3i32 && r4.leftover == 0i32 && r4.any_damaged_remaining
+
+    // `I32_MAX` orb against `damage = 1000`: NO `toRepair * amount` i32 overflow, NO f32 saturation!
+    let s5: [MendingSlot; 1] = [mending_slot_vanilla(0u16, 1000i32, 2031i32)]
+    let r5: RepairOutcome = repair_slots_once(mut s5, I32_MAX, mut rng)
+    assert s5[0u64].damage == 0i32
+    assert r5.consumed == 500i32
+    assert r5.leftover == I32_MAX - 500i32
+
+    // Custom `repair_ratio = 0.5` (matches `IPlatformHelper.getRepairRatio`).
+    let s6: [MendingSlot; 1] = [mending_slot_vanilla(0u16, 10i32, 100i32)]
+    s6[0u64].repair_ratio = 0.5f32
+    let r6: RepairOutcome = repair_slots_once(mut s6, 10i32, mut rng)
+    // (int)(10 * 0.5) = 5 -> * 2 = 10 durability -> consumed = 10, leftover = 0.
+    assert s6[0u64].damage == 0i32 && r6.consumed == 10i32 && r6.leftover == 0i32
+
+    // O(1) batch fast-forward: 2_147_483_647 orbs of 1 XP against damage = 2_147_483_647!
+    let s7: [MendingSlot; 1] = [mending_slot_vanilla(0u16, I32_MAX, I32_MAX)]
+    let br7: BatchRepairResult = repair_slots_batch(mut s7, 1i32, I32_MAX_U64, mut rng)
+    assert s7[0u64].damage == 0i32
+    assert br7.durability_repaired == I32_MAX_U64
+    // 1_073_741_823 full orbs repair 2_147_483_646; 1 remaining damage repaired with 0 XP consumed.
+    assert br7.consumed == xp_from_u64(1073741823u64)
+    assert xp_checked_add(br7.consumed, br7.leftover) == .Some(xp_from_u64(I32_MAX_U64))
+
+    // Degenerate 0x custom enchantment with count = U64_MAX terminates in O(1) without hanging.
+    let s8: [MendingSlot; 1] = [mending_slot_vanilla(0u16, 10i32, 100i32)]
+    s8[0u64].durability_per_xp_num = 0u32
+    let br8: BatchRepairResult = repair_slots_batch(mut s8, 5i32, U64_MAX, mut rng)
+    assert br8.consumed == xp_mul_u64(5u64, U64_MAX) && xp_is_zero(br8.leftover)
+    assert s8[0u64].damage == 10i32
+}
+
+// ---------------------------------------------------------------------------
+// 6. Engine tests: 1,000+ mixed orbs, `i2s` reload, events, guards, rollback
+// ---------------------------------------------------------------------------
+
+test "engine_1200_mixed_value_orbs_merge_reload_and_pickup" {
+    let w = make_world(0xC10B_0001u64)
+    defer std.sync.Shared.release_mutex<FakeWorld>(move w)
+    let store: OrbStore = orb_store_new()
+
+    let expected_xp: u64 = 0u64
+    let first_id: u64 = 0u64
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| {
+        fw_add_player(mut fw, 1u32, 0i32, marrow.GAME_MODE_SURVIVAL, .None)
+        fw.players[0u64].slots[0u64] = mending_slot_vanilla(0u16, 400i32, 2031i32)
+        fw.players[0u64].slots[1u64] = mending_slot_vanilla(1u16, 150i32, 407i32)
+        fw.players[0u64].slot_count = 2u64
+        // Spawn 1,200 mixed-value orbs (values 1..=300 cycling, total > 180,000 -> triggers i2s truncation!).
+        let i: u64 = 0u64
+        while i < 1200u64 {
+            let val: i32 = ((i % 300u64) + 1u64).to_i32()
+            let age: i32 = (100u64 + (i % 500u64)).to_i32()
+            let id: u64 = fw_spawn_orb_raw(mut fw, 0i32, 0.0f64, 64.0f64, 0.0f64, val, 1i32, age)
+            if i == 0u64 {
+                first_id = id
+            }
+            expected_xp += val.to_u64()
+            i += 1u64
+        }
+    })
+    assert expected_xp == 180600u64 // 4 * (300 * 301 / 2) = 180,600 (> 32,767!)
+
+    provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+        // Repeatedly scan from `first_id` (256 candidates/call) until all 1,200 collapse into 1.
+        let rounds: u32 = 0u32
+        while rounds < 10u32 {
+            let m: u64 = handle_scan_for_merges(mut store, first_id)
+            if m == 0u64 { break }
+            rounds += 1u32
+        }
+        let snap: OrbSnapshot = OrbBackend.orb_snapshot(first_id) ?? OrbSnapshot {
+            orb_id: 0u64, dim: 0i32, alive: false, x: 0.0f64, y: 0.0f64, z: 0.0f64,
+            value: 0i32, count: 0i32, age: 0i32, health: 0i32, tick_count: 0i32
+        }
+        assert snap.value == 180600i32
+        assert snap.count == 1200i32 // post-merge exact count (fixes upstream stale count bug!)
+        assert snap.age == 100i32    // min age across all 1,200 orbs
+        assert orb_icon_for_value(snap.value) == 10u8
+        assert orb_store_len(store) == 1u64
+    }
+
+    // Simulate world save -> unload -> reload with vanilla `i2s` short truncation of `Value`!
+    let reloaded_snaps: Vec<OrbSnapshot> = std.sync.Shared.with_mutex<FakeWorld, Vec<OrbSnapshot>>(w, |mut fw: FakeWorld| -> Vec<OrbSnapshot> {
+        assert fw_alive_orb_count(fw) == 1u64
+        fw_simulate_save_reload(mut fw)
+    })
+    assert reloaded_snaps.len() == 1u64
+    let new_snap: OrbSnapshot = reloaded_snaps[0u64]
+    // 180600 mod 65536 = 49528 -> signed i16 = -16008 (proves truncation happened!).
+    assert new_snap.value == -16008i32
+    orb_store_clear(mut store)
+
+    provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+        let ts: TrackStartOutcome = handle_track_start(mut store, new_snap)
+        assert ts.loaded_from_data && !ts.corrupt_data && ts.restored_display
+        assert ts.resolved.display_value == 180600i32
+        assert ts.resolved.display_count == 1200i32
+        assert ts.resolved.icon == 10u8
+
+        // Player had `take_xp_delay = 2`; Clumps collects all 1,200 orbs in ONE instant touch!
+        let out: PickupOutcome = handle_player_touch(mut store, new_snap.orb_id, 1u32)
+        assert out.status == .Collected && out.cancel_vanilla
+        assert out.durability_repaired == 550u64
+        assert xp_checked_add(out.xp_awarded, out.xp_consumed_mending) == .Some(xp_from_u64(180600u64))
+        assert xp_is_zero(out.xp_remaining)
+        assert orb_store_len(store) == 0u64
+    }
+
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| {
+        assert fw_alive_orb_count(fw) == 0u64
+        assert fw.take_after_despawn_violations == 0u64
+        assert fw.players[0u64].snap.take_xp_delay == 0i32
+        assert fw.players[0u64].take_calls == 1u64
+        assert fw.players[0u64].last_take_amount == 1i32
+        assert fw.players[0u64].award_calls == 1u64 // single `giveExperiencePoints` call!
+        assert fw.players[0u64].score == fw.players[0u64].xp_total
+        assert fw.players[0u64].slots[0u64].damage == 0i32
+        assert fw.players[0u64].slots[1u64].damage == 0i32
+    })
+}
+
+test "engine_award_and_try_merge_resets_age" {
+    let w = make_world(0xC10B_0002u64)
+    defer std.sync.Shared.release_mutex<FakeWorld>(move w)
+    let store: OrbStore = orb_store_new()
+
+    provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+        // Awarding 10,000 XP spawns only 1 orb holding {2477: 4, 73: 1, 17: 1, 1: 2}!
+        let spawned: u64 = handle_award(mut store, 0i32, 5.0f64, 64.0f64, 5.0f64, 10000i32)
+        assert spawned == 1u64
+        let id: u64 = 100u64
+        let m: OrbMap = orb_store_get_clone(store, id) ?? orb_map_new()
+        assert orb_map_count_of(m, 2477i32) == 4u64
+        assert orb_map_count_of(m, 73i32) == 1u64
+        assert orb_map_count_of(m, 17i32) == 1u64
+        assert orb_map_count_of(m, 1i32) == 2u64
+        assert orb_map_total_xp(m) == xp_from_u64(10000u64)
+
+        // Age the orb to 5000, then `tryMergeToExisting` resets age to 0.
+        assert OrbBackend.set_orb_state(id, 10000i32, 8i32, 5000i32)
+        let tm: TryMergeOutcome = handle_try_merge_spawn(mut store, 0i32, 5.2f64, 64.1f64, 5.0f64, 37i32)
+        assert tm == .Merged { target_id: id }
+        let .Some(s) = OrbBackend.orb_snapshot(id) else { assert false; return }
+        assert s.age == 0i32 && s.value == 10037i32 && s.count == 9i32
+
+        // Different dimension or far away does NOT merge.
+        assert handle_try_merge_spawn(mut store, -1i32, 5.0f64, 64.0f64, 5.0f64, 37i32) == .NotMerged
+        assert handle_try_merge_spawn(mut store, 0i32, 10.0f64, 64.0f64, 5.0f64, 37i32) == .NotMerged
+
+        // Awarding `I32_MAX` XP completes in O(1) and creates 0 extra orbs!
+        assert handle_award(mut store, 0i32, 5.0f64, 64.0f64, 5.0f64, I32_MAX) == 0u64
+        assert orb_store_total_xp_of(store, id) == .Some(xp_from_u64(10037u64 + I32_MAX_U64))
+    }
+}
+
+test "engine_events_api_value_repair_pickup_and_plan" {
+    let w = make_world(0xC10B_0003u64)
+    defer std.sync.Shared.release_mutex<FakeWorld>(move w)
+    let ev = make_events()
+    defer std.sync.Shared.release_mutex<EventLog>(move ev)
+    let store: OrbStore = orb_store_new()
+
+    let oid: u64 = 0u64
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| {
+        fw_add_player(mut fw, 1u32, 0i32, marrow.GAME_MODE_SURVIVAL, .None)
+        fw.players[0u64].slots[0u64] = mending_slot_vanilla(0u16, 20i32, 100i32)
+        fw.players[0u64].slot_count = 1u64
+        // Orb `{5: 10}` = 50 XP (upstream `IValueEvent` javadoc example!).
+        oid = fw_spawn_orb_raw(mut fw, 0i32, 0.0f64, 64.0f64, 0.0f64, 5i32, 10i32, 0i32)
+    })
+
+    // 1. Cancelled `PickupXpEvent` leaves orb untouched and cancels vanilla.
+    std.sync.Shared.with_mutex<EventLog, ()>(ev, |mut l: EventLog| { l.cancel_pickup = true })
+    provide { SimOrbBackend(w), TestClumpsEvents(ev) } {
+        let out: PickupOutcome = handle_player_touch(mut store, oid, 1u32)
+        assert out.status == .Cancelled && out.cancel_vanilla
+        assert out.xp_remaining == xp_from_u64(50u64)
+    }
+
+    // 2. `ValueEvent` changes 5 -> 7 ONCE for `{5: 10}` (total 70 XP).
+    //    `RepairEvent` consumes 10 XP across first 2 orbs:
+    //      orb 1 (7): consumes 7, left 0 (skips vanilla Mending)
+    //      orb 2 (7): consumes 3, left 4 (skips vanilla Mending, goes direct to player!)
+    //      orbs 3..10 (8 orbs of 7 = 56 XP): `has_repair_listener()` flips false -> vanilla Mending!
+    //        slot has damage 20: orb 3 (7) repairs 14 (dmg 6, used 7), orb 4 (7) repairs 6 (used 3, left 4),
+    //        orbs 5..10 (6 * 7 = 42) go to player!
+    //      Total: repair_ev = 10, mending = 10, awarded = 4 + 4 + 42 = 50. 10 + 10 + 50 = 70!
+    std.sync.Shared.with_mutex<EventLog, ()>(ev, |mut l: EventLog| {
+        l.cancel_pickup = false
+        l.value_add = 2i32
+        l.repair_active = true
+        l.repair_budget = 10i32
+    })
+    provide { SimOrbBackend(w), TestClumpsEvents(ev) } {
+        let out: PickupOutcome = handle_player_touch(mut store, oid, 1u32)
+        assert out.status == .Collected
+        assert out.value_event_added == xp_from_u64(20u64)
+        assert out.xp_consumed_repair_event == xp_from_u64(10u64)
+        assert out.xp_consumed_mending == xp_from_u64(10u64)
+        assert out.xp_awarded == xp_from_u64(50u64)
+        assert out.durability_repaired == 20u64
+    }
+    std.sync.Shared.with_mutex<EventLog, ()>(ev, |mut l: EventLog| {
+        assert l.value_calls == 1u64 // ONCE per distinct value, NOT 10 times!
+        assert l.repair_calls == 2u64
+    })
+
+    // 3. `build_pickup_plan` produces the matching ring-native plan, and clamps dupe/negative `RepairEvent`.
+    let pm: OrbMap = orb_map_from_vanilla(5i32, 10i32)
+    std.sync.Shared.with_mutex<EventLog, ()>(ev, |mut l: EventLog| {
+        l.value_calls = 0u64
+        l.value_add = 2i32
+        l.repair_active = true
+        l.repair_budget = 10i32
+        l.repair_calls = 0u64
+    })
+    provide { TestClumpsEvents(ev) } {
+        let plan: PickupPlan = build_pickup_plan(1u32, pm)
+        assert plan.repair_event_consumed == xp_from_u64(10u64)
+        assert plan.direct_xp == xp_from_u64(4u64)
+        assert plan.mending_buckets.len() == 1u64
+        assert plan.mending_buckets[0u64] == AbsorbBucket { value: 7i32, count: 8u64 }
+        assert plan.value_event_added == xp_from_u64(20u64)
+        assert orb_map_is_empty(plan.deferred)
+    }
+
+    // Dupe & negative clamping on `RepairEvent` and negative `ValueEvent`.
+    let sm: OrbMap = orb_map_from_vanilla(10i32, 2i32)
+    std.sync.Shared.with_mutex<EventLog, ()>(ev, |mut l: EventLog| {
+        l.value_add = 0i32
+        l.repair_active = true
+        l.repair_budget = 0i32
+        l.repair_try_dupe = true
+        l.repair_try_neg = true
+    })
+    provide { TestClumpsEvents(ev) } {
+        let plan: PickupPlan = build_pickup_plan(1u32, sm)
+        // Orb 1: clamped from 1009 -> 10 (goes to Mending). Orb 2: clamped from -10 -> 0 (10 consumed).
+        assert plan.mending_buckets.len() == 1u64
+        assert plan.mending_buckets[0u64] == AbsorbBucket { value: 10i32, count: 1u64 }
+        assert plan.repair_event_consumed == xp_from_u64(10u64)
+        assert xp_is_zero(plan.direct_xp)
+    }
+    std.sync.Shared.with_mutex<EventLog, ()>(ev, |mut l: EventLog| {
+        l.value_force_neg = true
+        l.repair_active = false
+    })
+    provide { TestClumpsEvents(ev) } {
+        let plan: PickupPlan = build_pickup_plan(1u32, sm)
+        assert plan.mending_buckets.len() == 0u64
+        assert plan.value_event_removed == xp_from_u64(20u64)
+    }
+}
+
+test "engine_guards_concurrent_players_i32_max_cap_and_rollback" {
+    let w = make_world(0xC10B_0004u64)
+    defer std.sync.Shared.release_mutex<FakeWorld>(move w)
+    let store: OrbStore = orb_store_new()
+
+    let o1: u64 = 0u64
+    let o2: u64 = 0u64
+    let oz: u64 = 0u64
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| {
+        fw_add_player(mut fw, 1u32, 0i32, marrow.GAME_MODE_SPECTATOR, .None) // spectator
+        fw_add_player(mut fw, 2u32, 0i32, marrow.GAME_MODE_SURVIVAL, .None)  // dead
+        fw.players[1u64].snap.health = 0.0f32
+        fw_add_player(mut fw, 3u32, -1i32, marrow.GAME_MODE_SURVIVAL, .None) // wrong dim
+        fw_add_player(mut fw, 4u32, 0i32, marrow.GAME_MODE_SURVIVAL, .Some(I32_MAX_U64)) // capped at i32::MAX
+        fw_add_player(mut fw, 5u32, 0i32, marrow.GAME_MODE_SURVIVAL, .Some(I32_MAX_U64)) // second player
+        o1 = fw_spawn_orb_raw(mut fw, 0i32, 0.0f64, 64.0f64, 0.0f64, I32_MAX, 1i32, 10i32)
+        o2 = fw_spawn_orb_raw(mut fw, 0i32, 0.1f64, 64.0f64, 0.0f64, 500i32, 1i32, 20i32)
+        oz = fw_spawn_orb_raw(mut fw, 0i32, 3.0f64, 64.0f64, 0.0f64, 0i32, 1i32, 0i32)
+    })
+
+    // Rollback atomicity when `despawn_orb` fails: neither orb is duped or lost!
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| { fw.fail_despawn = true })
+    provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+        assert handle_merge(mut store, o1, o1) == .RejectedInvalid
+        assert handle_merge(mut store, o1, o2) == .RejectedBackend
+        let .Some(s1) = OrbBackend.orb_snapshot(o1) else { assert false; return }
+        let .Some(s2) = OrbBackend.orb_snapshot(o2) else { assert false; return }
+        assert s1.alive && s1.value == I32_MAX && s1.count == 1i32
+        assert s2.alive && s2.value == 500i32 && s2.count == 1i32
+    }
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| {
+        assert !fw.orbs[0u64].has_data
+        fw.fail_despawn = false
+    })
+
+    // Now merge `o2` into `o1` -> total `I32_MAX + 500`.
+    provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+        assert handle_merge(mut store, o1, o2) == .Merged
+        // Spectator, dead, and wrong-dimension players are all rejected cleanly.
+        assert handle_player_touch(mut store, o1, 1u32).status == .Ignored
+        assert handle_player_touch(mut store, o1, 2u32).status == .Ignored
+        assert handle_player_touch(mut store, o1, 3u32).status == .Ignored
+
+        // Player 4 (capped at I32_MAX) absorbs I32_MAX; exact 500 remains in the orb!
+        let p4: PickupOutcome = handle_player_touch(mut store, o1, 4u32)
+        assert p4.status == .Partial
+        assert p4.xp_awarded == xp_from_u64(I32_MAX_U64)
+        assert p4.xp_remaining == xp_from_u64(500u64)
+
+        // Player 4 touching again while full gets 0 XP and does NOT spam `take()`.
+        let p4b: PickupOutcome = handle_player_touch(mut store, o1, 4u32)
+        assert p4b.status == .Partial && xp_is_zero(p4b.xp_awarded) && p4b.xp_remaining == xp_from_u64(500u64)
+
+        // Player 5 collects the remaining 500 XP; concurrent re-touch by player 5 is ignored!
+        let p5: PickupOutcome = handle_player_touch(mut store, o1, 5u32)
+        assert p5.status == .Collected && p5.xp_awarded == xp_from_u64(500u64)
+        let p5b: PickupOutcome = handle_player_touch(mut store, o1, 5u32)
+        assert p5b.status == .Ignored && xp_is_zero(p5b.xp_awarded)
+
+        // 0-value orb is cleanly collected & discarded with 0 XP.
+        let pz: PickupOutcome = handle_player_touch(mut store, oz, 5u32)
+        assert pz.status == .Collected && xp_is_zero(pz.xp_awarded)
+    }
+
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| {
+        assert fw.players[3u64].take_calls == 1u64
+        assert fw.players[3u64].xp_total == xp_from_u64(I32_MAX_U64)
+        assert fw.players[4u64].xp_total == xp_from_u64(500u64)
+        assert fw.take_after_despawn_violations == 0u64
+        assert fw_alive_orb_count(fw) == 0u64
+    })
+}
+
+test "engine_corrupt_entity_data_fails_closed_and_track_end_evicts" {
+    let w = make_world(0xC10B_0005u64)
+    defer std.sync.Shared.release_mutex<FakeWorld>(move w)
+    let store: OrbStore = orb_store_new()
+
+    let snap: OrbSnapshot = std.sync.Shared.with_mutex<FakeWorld, OrbSnapshot>(w, |mut fw: FakeWorld| -> OrbSnapshot {
+        let id: u64 = fw_spawn_orb_raw(mut fw, 0i32, 0.0f64, 64.0f64, 0.0f64, 17i32, 3i32, 0i32)
+        let .Some(i) = fw_find_orb(fw, id) else { return fw.orbs[0u64].snap }
+        fw.orbs[i].has_data = true
+        fw.orbs[i].data = std.bytes.of_str("NOT_A_VALID_CLMP_BLOB")
+        fw.orbs[i].snap
+    })
+
+    provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+        let ts: TrackStartOutcome = handle_track_start(mut store, snap)
+        assert !ts.loaded_from_data && ts.corrupt_data && !ts.restored_display
+        assert ts.resolved.total_xp == xp_from_u64(51u64)
+
+        // Dirty entry flushes on `UnloadedToChunk` and is evicted from `store`.
+        let m: OrbMap = orb_map_from_vanilla(73i32, 2i32)
+        assert orb_store_put(mut store, snap.orb_id, 0i32, move m, true)
+        assert orb_store_dirty_count(store) == 1u64
+        assert handle_track_end(mut store, snap.orb_id, .UnloadedToChunk)
+        assert orb_store_len(store) == 0u64 && orb_store_dirty_count(store) == 0u64
+
+        let ts2: TrackStartOutcome = handle_track_start(mut store, snap)
+        assert ts2.loaded_from_data && !ts2.corrupt_data && ts2.resolved.total_xp == xp_from_u64(146u64)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. 10,000-step randomized XP + Mending + despawn + save/reload conservation
+// ---------------------------------------------------------------------------
+
+test "property_10000_step_xp_and_mending_conservation" {
+    let w = make_world(0x5EED_C10B_2641_0001u64)
+    defer std.sync.Shared.release_mutex<FakeWorld>(move w)
+    let store: OrbStore = orb_store_new()
+    let rng: u64 = 0xCAFE_F00D_1234_5678u64
+    let tiers: [i32; 11] = [1i32, 3i32, 7i32, 17i32, 37i32, 73i32, 149i32, 307i32, 617i32, 1237i32, 2477i32]
+
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| {
+        fw_add_player(mut fw, 1u32, 0i32, marrow.GAME_MODE_SURVIVAL, .None)
+        fw_add_player(mut fw, 2u32, 0i32, marrow.GAME_MODE_SURVIVAL, .Some(I32_MAX_U64))
+        fw_add_player(mut fw, 3u32, 0i32, marrow.GAME_MODE_SPECTATOR, .None)
+        fw_add_player(mut fw, 4u32, -1i32, marrow.GAME_MODE_SURVIVAL, .None)
+    })
+
+    let total_spawned: XpTotal = xp_zero()
+    let step: u32 = 0u32
+    while step < 10000u32 {
+        let op: u64 = splitmix64_next(mut rng) % 100u64
+        if op < 28u64 {
+            // Spawn a single or multi-count vanilla orb (including custom values & occasional I32_MAX).
+            let pick: u64 = splitmix64_next(mut rng) % 100u64
+            let val: i32 = if pick < 60u64 {
+                tiers[splitmix64_next(mut rng) % 11u64]
+            } else if pick < 95u64 {
+                ((splitmix64_next(mut rng) % 5000u64) + 1u64).to_i32()
+            } else if pick < 98u64 {
+                I32_MAX
+            } else {
+                0i32
+            }
+            let cnt: i32 = if (splitmix64_next(mut rng) % 8u64) == 0u64 {
+                ((splitmix64_next(mut rng) % 5u64) + 1u64).to_i32()
+            } else {
+                1i32
+            }
+            let dim: i32 = if (splitmix64_next(mut rng) % 5u64) == 0u64 { -1i32 } else { 0i32 }
+            let x: f64 = ((splitmix64_next(mut rng) % 4u64).to_f64()) * 0.4f64
+            let z: f64 = ((splitmix64_next(mut rng) % 4u64).to_f64()) * 0.4f64
+            let age: i32 = (splitmix64_next(mut rng) % 5990u64).to_i32()
+            let alive_now: u64 = std.sync.Shared.with_mutex<FakeWorld, u64>(w, |mut fw: FakeWorld| -> u64 {
+                fw_alive_orb_count(fw)
+            })
+            if alive_now < 48u64 {
+                let sp_snap: OrbSnapshot = std.sync.Shared.with_mutex<FakeWorld, OrbSnapshot>(w, |mut fw: FakeWorld| -> OrbSnapshot {
+                    let id: u64 = fw_spawn_orb_raw(mut fw, dim, x, 64.0f64, z, val, cnt, age)
+                    let .Some(idx) = fw_find_orb(fw, id) else { return fw.orbs[0u64].snap }
+                    fw.orbs[idx].snap
+                })
+                provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+                    let _ts: TrackStartOutcome = handle_track_start(mut store, sp_snap)
+                }
+                if val > 0i32 {
+                    total_spawned = xp_checked_add(total_spawned, xp_mul_u64(val.to_u64(), cnt.to_u64())) ?? total_spawned
+                }
+            }
+        } else if op < 42u64 {
+            // `ExperienceOrb.award` (splits & calls `tryMergeToExisting`).
+            let amt: i32 = ((splitmix64_next(mut rng) % 6000u64) + 1u64).to_i32()
+            let dim: i32 = if (splitmix64_next(mut rng) % 5u64) == 0u64 { -1i32 } else { 0i32 }
+            let x: f64 = ((splitmix64_next(mut rng) % 3u64).to_f64()) * 0.5f64
+            provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+                let _sp: u64 = handle_award(mut store, dim, x, 64.0f64, 0.0f64, amt)
+            }
+            total_spawned = xp_checked_add_u64(total_spawned, amt.to_u64()) ?? total_spawned
+        } else if op < 64u64 {
+            // `scanForMerges` or direct `handle_merge` between two random orbs.
+            let pair: (u64, u64) = std.sync.Shared.with_mutex<FakeWorld, (u64, u64)>(w, |mut fw: FakeWorld| -> (u64, u64) {
+                if fw.orbs.len() == 0u64 { return (0u64, 0u64) }
+                let ia: u64 = splitmix64_next(mut fw.rng) % fw.orbs.len()
+                let ib: u64 = splitmix64_next(mut fw.rng) % fw.orbs.len()
+                (fw.orbs[ia].snap.orb_id, fw.orbs[ib].snap.orb_id)
+            })
+            let (a, b): (u64, u64) = pair
+            if a != 0u64 {
+                provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+                    if (op & 1u64) == 0u64 {
+                        let _m: u64 = handle_scan_for_merges(mut store, a)
+                    } else {
+                        let _mo: MergeOutcome = handle_merge(mut store, a, b)
+                    }
+                }
+            }
+        } else if op < 84u64 {
+            // Player touch (occasionally two players touch the same orb in the same step!).
+            let pid1: u32 = ((splitmix64_next(mut rng) % 4u64) + 1u64).to_u32()
+            let pid2: u32 = ((splitmix64_next(mut rng) % 4u64) + 1u64).to_u32()
+            let oid: u64 = std.sync.Shared.with_mutex<FakeWorld, u64>(w, |mut fw: FakeWorld| -> u64 {
+                if fw.orbs.len() == 0u64 { return 0u64 }
+                let idx: u64 = splitmix64_next(mut fw.rng) % fw.orbs.len()
+                fw.orbs[idx].snap.orb_id
+            })
+            if oid != 0u64 {
+                provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+                    let _r1: PickupOutcome = handle_player_touch(mut store, oid, pid1)
+                    if (op % 3u64) == 0u64 {
+                        let _r2: PickupOutcome = handle_player_touch(mut store, oid, pid2)
+                    }
+                }
+            }
+        } else if op < 92u64 {
+            // Re-damage / re-equip random Mending gear (0..=6 slots, including non-Mending & full).
+            let rseed: u64 = splitmix64_next(mut rng)
+            std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| {
+                let lr: u64 = rseed
+                let pi: u64 = splitmix64_next(mut lr) % fw.players.len()
+                let sc: u64 = splitmix64_next(mut lr) % 7u64
+                fw.players[pi].slot_count = sc
+                let k: u64 = 0u64
+                while k < sc {
+                    let dmg: i32 = (splitmix64_next(mut lr) % 250u64).to_i32()
+                    let sl: MendingSlot = mending_slot_vanilla(k.to_u16(), dmg, 500i32)
+                    if (splitmix64_next(mut lr) % 5u64) == 0u64 {
+                        sl.has_repair_with_xp = false
+                    }
+                    fw.players[pi].slots[k] = sl
+                    k += 1u64
+                }
+                // Toggle player 1 alive/dead occasionally.
+                if pi == 0u64 {
+                    let dead: bool = (splitmix64_next(mut lr) % 6u64) == 0u64
+                    fw.players[0u64].snap.alive = !dead
+                    fw.players[0u64].snap.health = if dead { 0.0f32 } else { 20.0f32 }
+                }
+            })
+        } else if op < 97u64 {
+            // Advance orb ages; despawn any reaching `ORB_LIFETIME_TICKS` (6000).
+            let expired: Vec<u64> = std.sync.Shared.with_mutex<FakeWorld, Vec<u64>>(w, |mut fw: FakeWorld| -> Vec<u64> {
+                let dead_ids: Vec<u64> = Vec.new<u64>()
+                let i: u64 = 0u64
+                while i < fw.orbs.len() {
+                    if fw.orbs[i].snap.alive {
+                        fw.orbs[i].snap.age += 250i32
+                        if fw.orbs[i].snap.age >= ORB_LIFETIME_TICKS {
+                            let oxp: XpTotal = if fw.orbs[i].has_data {
+                                match decode_orb_map(fw.orbs[i].data.view_of()) {
+                                    .Ok(m) => orb_map_total_xp(m),
+                                    .Err(_) => xp_zero(),
+                                }
+                            } else {
+                                orb_map_total_xp(orb_map_from_vanilla(fw.orbs[i].snap.value, fw.orbs[i].snap.count))
+                            }
+                            fw.total_xp_despawned = xp_checked_add(fw.total_xp_despawned, oxp) ?? fw.total_xp_despawned
+                            fw.orbs[i].snap.alive = false
+                            dead_ids.push(fw.orbs[i].snap.orb_id)
+                        }
+                    }
+                    i += 1u64
+                }
+                dead_ids
+            })
+            provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+                let k: u64 = 0u64
+                while k < expired.len() {
+                    let _ok: bool = handle_track_end(mut store, expired[k], .Discarded)
+                    k += 1u64
+                }
+            }
+        } else {
+            // Full world save -> reload (with vanilla `i2s` truncation and fresh entity IDs)!
+            let snaps: Vec<OrbSnapshot> = std.sync.Shared.with_mutex<FakeWorld, Vec<OrbSnapshot>>(w, |mut fw: FakeWorld| -> Vec<OrbSnapshot> {
+                // Also compact dead orbs.
+                fw_simulate_save_reload(mut fw)
+            })
+            orb_store_clear(mut store)
+            provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+                let k: u64 = 0u64
+                while k < snaps.len() {
+                    let ts: TrackStartOutcome = handle_track_start(mut store, snaps[k])
+                    assert !ts.corrupt_data
+                    k += 1u64
+                }
+            }
+        }
+
+        // Check strict conservation invariant every 100 steps (and at the end).
+        if (step % 100u32) == 99u32 {
+            let ok: bool = std.sync.Shared.with_mutex<FakeWorld, bool>(w, |mut fw: FakeWorld| -> bool {
+                // Note: prune dead entries periodically to keep lookup fast.
+                if fw.orbs.len() > 96u64 {
+                    let keep: Vec<FakeOrb> = Vec.new<FakeOrb>()
+                    let i: u64 = 0u64
+                    while i < fw.orbs.len() {
+                        if fw.orbs[i].snap.alive {
+                            keep.push(FakeOrb {
+                                snap: fw.orbs[i].snap
+                                has_data: fw.orbs[i].has_data
+                                data: copy_slice_to_vec(fw.orbs[i].data.view_of())
+                            })
+                        }
+                        i += 1u64
+                    }
+                    fw.orbs = move keep
+                }
+                let rem: XpTotal = fw_remaining_xp_from_disk(fw)
+                let s1: XpTotal = xp_checked_add(fw.total_xp_awarded, fw.total_mending_consumed) ?? xp_zero()
+                let s2: XpTotal = xp_checked_add(s1, fw.total_xp_despawned) ?? xp_zero()
+                let s3: XpTotal = xp_checked_add(s2, rem) ?? xp_zero()
+                // Also verify spectator (player 3) never received a single XP point!
+                let spec_zero: bool = xp_is_zero(fw.players[2u64].xp_total)
+                s3 == total_spawned && spec_zero && fw.take_after_despawn_violations == 0u64
+            })
+            assert ok
+        }
+        step += 1u32
+    }
+
+    // Ensure the run actually exercised spawns, awards, and Mending meaningfully.
+    assert !xp_is_zero(total_spawned)
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| {
+        assert !xp_is_zero(fw.total_xp_awarded)
+        assert !xp_is_zero(fw.total_mending_consumed)
+        assert fw.total_durability_repaired > 0u64
+        assert fw.take_after_despawn_violations == 0u64
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 8. `marrow.SimHost` lifecycle hooks & `Save` blob round-trip tests
+// ---------------------------------------------------------------------------
+
+test "sim_host_lifecycle_hooks_and_save_blob_roundtrip" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        // Populate a tracked orb, confirm `on_world_load` clears it cleanly.
+        if claim_state() is .Some(lease) {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            assert sl[0u64].initialized
+            assert sl[0u64].world_load_count == 1u64
+            assert orb_store_put(mut sl[0u64].orbs, 42u64, 0i32, orb_map_from_vanilla(37i32, 4i32), false)
+            assert orb_store_len(sl[0u64].orbs) == 1u64
+            marrow.state_release<StateAnchor>(move lease)
+        } else {
+            assert false
+        }
+        on_world_save()
+        on_world_load()
+        if claim_state() is .Some(lease) {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            assert sl[0u64].world_load_count == 2u64
+            assert sl[0u64].world_save_count == 1u64
+            assert orb_store_len(sl[0u64].orbs) == 0u64
+            marrow.state_release<StateAnchor>(move lease)
+        } else {
+            assert false
+        }
+
+        // Verify `CLMP` v1 blob round-trips cleanly through `marrow.Save` in `SimHost`.
+        let m: OrbMap = orb_map_new()
+        assert orb_map_add(mut m, 3i32, 10u64)
+        assert orb_map_add(mut m, 2477i32, 20u64)
+        let enc: Vec<u8> = encode_orb_map(m)
+        let key: u64 = marrow.channel_hash("clumps:test_orb")
+        assert marrow.Save.save_blob(key, enc.view_of())
+        let out: [u8; 204] = [0u8; 204]
+        let got: i64 = marrow.Save.load_blob(key, mut out)
+        assert got == enc.len().to_i64()
+        assert (match decode_orb_map(out[0u64..got.to_u64()]) { .Ok(d) => orb_map_eq(m, d), .Err(_) => false })
+
+        on_shutdown()
+        assert marrow.Core.state_handle_get() == 0u64
+        // Idempotent second shutdown.
+        on_shutdown()
+    }
+}
+
+test "engine_repair_event_deferral_no_double_value_event" {
+    let w = make_world(0xC10B_0006u64)
+    defer std.sync.Shared.release_mutex<FakeWorld>(move w)
+    let ev = make_events()
+    defer std.sync.Shared.release_mutex<EventLog>(move ev)
+    let store: OrbStore = orb_store_new()
+
+    let oid: u64 = 0u64
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| {
+        fw_add_player(mut fw, 1u32, 0i32, marrow.GAME_MODE_SURVIVAL, .None)
+        oid = fw_spawn_orb_raw(mut fw, 0i32, 0.0f64, 64.0f64, 0.0f64, 5i32, 70000i32, 0i32)
+    })
+    std.sync.Shared.with_mutex<EventLog, ()>(ev, |mut l: EventLog| {
+        l.value_add = 2i32 // 5 -> 7
+        l.repair_active = true
+        l.repair_stay_active = true
+    })
+
+    provide { SimOrbBackend(w), TestClumpsEvents(ev) } {
+        let r1: PickupOutcome = handle_player_touch(mut store, oid, 1u32)
+        assert r1.status == .Partial
+        assert r1.xp_awarded == xp_from_u64(65536u64 * 7u64)
+        assert r1.value_event_added == xp_from_u64(65536u64 * 2u64)
+        // Deferred 4,464 orbs stay at ORIGINAL value 5 (not 7!).
+        assert r1.xp_remaining == xp_from_u64(4464u64 * 5u64)
+
+        let r2: PickupOutcome = handle_player_touch(mut store, oid, 1u32)
+        assert r2.status == .Collected
+        assert r2.xp_awarded == xp_from_u64(4464u64 * 7u64)
+        assert r2.value_event_added == xp_from_u64(4464u64 * 2u64)
+        assert xp_is_zero(r2.xp_remaining)
+    }
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| {
+        assert fw.players[0u64].xp_total == xp_from_u64(70000u64 * 7u64)
+    })
+}
+
+test "engine_backend_failure_rollbacks_and_non_finite_guards" {
+    let w = make_world(0xC10B_0007u64)
+    defer std.sync.Shared.release_mutex<FakeWorld>(move w)
+    let store: OrbStore = orb_store_new()
+
+    let o1: u64 = 0u64
+    let o2: u64 = 0u64
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| {
+        fw_add_player(mut fw, 1u32, 0i32, marrow.GAME_MODE_SURVIVAL, .Some(0u64)) // already full
+        o1 = fw_spawn_orb_raw(mut fw, 0i32, 0.0f64, 64.0f64, 0.0f64, 3i32, 5i32, 100i32)
+        o2 = fw_spawn_orb_raw(mut fw, 0i32, 0.0f64, 64.0f64, 0.0f64, 7i32, 2i32, 50i32)
+    })
+
+    // `fail_set_data` and `fail_set_state` leave both orbs untouched with no leaked data.
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| { fw.fail_set_data = true })
+    provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+        assert handle_merge(mut store, o1, o2) == .RejectedBackend
+        assert !handle_try_merge_into(mut store, o1, 0i32, 17i32, 1u64)
+    }
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| {
+        fw.fail_set_data = false
+        fw.fail_set_state = true
+    })
+    provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+        assert handle_merge(mut store, o1, o2) == .RejectedBackend
+        assert !handle_try_merge_into(mut store, o1, 0i32, 17i32, 1u64)
+    }
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| {
+        assert !fw.orbs[0u64].has_data
+        assert fw.orbs[0u64].snap.value == 3i32 && fw.orbs[0u64].snap.count == 5i32
+        assert fw.orbs[1u64].snap.alive
+        fw.fail_set_state = false
+    })
+
+    // Merge succeeds; full player leaves exact `{3: 5, 7: 2}` buckets uncollapsed and no `take()`.
+    provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+        assert handle_merge(mut store, o1, o2) == .Merged
+        let out: PickupOutcome = handle_player_touch(mut store, o1, 1u32)
+        assert out.status == .Partial && xp_is_zero(out.xp_awarded) && out.xp_remaining == xp_from_u64(29u64)
+        let kept: OrbMap = orb_store_get_clone(store, o1) ?? orb_map_new()
+        assert orb_map_len(kept) == 2u64
+        assert orb_map_count_of(kept, 3i32) == 5u64
+        assert orb_map_count_of(kept, 7i32) == 2u64
+
+        // `flush_dirty_orbs` retries cleanly when backend recovers.
+        assert orb_store_put(mut store, o1, 0i32, move kept, true)
+    }
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| {
+        assert fw.players[0u64].take_calls == 0u64
+        fw.fail_set_data = true
+    })
+    provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+        assert flush_dirty_orbs(mut store) == 1u64
+        assert orb_store_dirty_count(store) == 1u64
+    }
+    std.sync.Shared.with_mutex<FakeWorld, ()>(w, |mut fw: FakeWorld| { fw.fail_set_data = false })
+    provide { SimOrbBackend(w), DefaultClumpsEvents() } {
+        assert flush_dirty_orbs(mut store) == 0u64
+        assert orb_store_dirty_count(store) == 0u64
+
+        // Non-finite coordinates are rejected cleanly.
+        let nan: f64 = 0.0f64 / 0.0f64
+        let inf: f64 = 1.0f64 / 0.0f64
+        assert handle_award(mut store, 0i32, nan, 64.0f64, 0.0f64, 100i32) == 0u64
+        assert handle_try_merge_spawn(mut store, 0i32, inf, 64.0f64, 0.0f64, 10i32) == .NotMerged
+    }
+
+    // Non-finite player health is rejected.
+    let nan_p: PlayerSnapshot = PlayerSnapshot {
+        player_id: 9u32, dim: 0i32, alive: true, health: 0.0f32 / 0.0f32,
+        game_mode: marrow.GAME_MODE_SURVIVAL, take_xp_delay: 0i32
+    }
+    assert !can_player_pickup(nan_p, 0i32)
+
+    // `orb_map_from_xp_total` exact round-trip up to `I32_MAX * U64_MAX`.
+    let huge: XpTotal = xp_mul_u64(I32_MAX_U64, U64_MAX)
+    let .Some(hm) = orb_map_from_xp_total(huge) else { assert false; return }
+    assert orb_map_total_xp(hm) == huge && orb_map_check_invariants(hm)
+    let mid: XpTotal = xp_from_u64(I32_MAX_U64 + 12345u64)
+    let .Some(mm) = orb_map_from_xp_total(mid) else { assert false; return }
+    assert orb_map_total_xp(mm) == mid && orb_map_len(mm) == 2u64 && orb_map_check_invariants(mm)
+    let over: XpTotal = xp_checked_add_u64(huge, 1u64) ?? huge
+    assert orb_map_from_xp_total(over) is .None
+}

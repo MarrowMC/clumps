@@ -1,0 +1,51 @@
+namespace clumps
+
+// Marrow SDK v3 lifecycle hooks for `clumps` (`side: .Server`).
+//
+// Live `ExperienceOrb` interception (`on_xp_orb`), orb state read/write,
+// Mending/pickup/takeXpDelay commands, and per-entity `CUSTOM_DATA` persistence
+// await Marrow core primitives `GAP-CLM-01` through `GAP-CLM-04` (see `PARITY.md`).
+// Until those land, `clumps` intentionally leaves vanilla `ExperienceOrb` entities
+// untouched rather than polling, deleting orbs, or faking Mending/XP.
+
+/// Initializes Clumps server state.
+pub fn on_init() needs { marrow.Core } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    reset_world_state(mut sl[0u64])
+    sl[0u64].initialized = true
+    marrow.Core.log(marrow.LogLevel.Info, "Clumps initialized (awaiting Marrow core XP orb hooks GAP-CLM-01..04)")
+}
+
+/// Clears tracked orb state and drops the persistent state box on shutdown.
+pub fn on_shutdown() needs { marrow.Core } {
+    if marrow.state_try_claim<StateAnchor>() is .Ready { lease } {
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        reset_world_state(mut sl[0u64])
+        marrow.state_release<StateAnchor>(move lease)
+    }
+    marrow.state_drop<StateAnchor>()
+}
+
+/// Resets world-scoped tracked orb state when a world loads.
+pub fn on_world_load() needs { marrow.Core } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    reset_world_state(mut sl[0u64])
+    sl[0u64].initialized = true
+    sl[0u64].world_load_count += 1u64
+}
+
+/// Verifies no unflushed dirty orb entries remain on world save.
+pub fn on_world_save() needs { marrow.Core } {
+    let .Ready { lease } = marrow.state_try_claim<StateAnchor>() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    sl[0u64].world_save_count += 1u64
+    let dirty: u64 = orb_store_dirty_count(sl[0u64].orbs)
+    if dirty > 0u64 {
+        marrow.Core.log(marrow.LogLevel.Warn, "Clumps has $dirty unflushed dirty XP orb entries at world save")
+    }
+}

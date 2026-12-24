@@ -1,0 +1,52 @@
+namespace clumps
+
+// Persistent runtime state anchored via `marrow.StateLease` behind a single
+// heap-allocated `std.Box<LiveState>` so `std.hot` holds only an 8-byte pointer
+// and hook stack frames stay well below the Windows JVM 1 MiB stack limit.
+
+/// Mutable live server state for `clumps`.
+pub struct LiveState {
+    /// Tracked in-memory cache of clumped `ExperienceOrb` maps.
+    pub orbs: OrbStore
+    /// `true` once `on_init` has executed.
+    pub initialized: bool
+    /// Number of `on_world_load` transitions observed in this session.
+    pub world_load_count: u64
+    /// Number of `on_world_save` transitions observed in this session.
+    pub world_save_count: u64
+}
+
+/// Thin boxed anchor stored in `marrow.StateLease`.
+pub struct StateAnchor {
+    /// Heap-allocated `LiveState`.
+    pub inner: std.Box<LiveState>
+}
+
+/// Creates a fresh `LiveState`.
+pub fn live_state_new() -> LiveState {
+    LiveState {
+        orbs: orb_store_new()
+        initialized: false
+        world_load_count: 0u64
+        world_save_count: 0u64
+    }
+}
+
+/// Clears all world-scoped tracked orb state (called on world load and shutdown).
+pub fn reset_world_state(mut st: LiveState) {
+    orb_store_clear(mut st.orbs)
+}
+
+/// Claims (or lazily initializes) the mod's persistent `StateAnchor` lease.
+pub fn claim_state() -> Option<marrow.StateLease<StateAnchor>> needs { marrow.Core } {
+    match marrow.state_try_claim<StateAnchor>() {
+        .Ready { lease } => .Some(move lease),
+        .Busy => .None,
+        .Missing => {
+            let anchor: StateAnchor = StateAnchor {
+                inner: std.Box.new<LiveState>(live_state_new())
+            }
+            marrow.state_init<StateAnchor>(move anchor)
+        },
+    }
+}
