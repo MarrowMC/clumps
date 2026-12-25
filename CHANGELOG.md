@@ -2,6 +2,21 @@
 
 All notable changes to this unofficial Marrow port of Clumps are recorded here.
 
+## 2026-12-26 v0.0.2
+
+### Highlights
+
+- **Mod Menu Metadata and Icon**: Clumps now shows an original 64x64 pixel-art XP-orb cluster icon, description, author credits, and upstream, Modrinth, and CurseForge links inside Mod Menu, with no dead Configure button since Clumps has no config options. ([#2](https://github.com/MarrowMC/clumps/pull/2))
+
+### Mod Menu & Metadata
+
+#### Improvements
+
+- Added `MCAT` manifest metadata in `marrow.blood` (`description`, `icon`, `repo`, `homepage`, `issues`, `authors`, `contributors`, `links`, `namespaces`, and `has_config_screen: false`) and bumped `sdk` to `^0.3.8`. ([#2](https://github.com/MarrowMC/clumps/pull/2))
+- Added an original, clean-room 64x64 RGBA pixel-art icon at `assets/clumps/icon.png` (MIT, replacing the excluded upstream icon and documented in `THIRD_PARTY_NOTICES.md`) while keeping minimal server-only capabilities (`[.WorldRead, .WorldWrite]`). ([#2](https://github.com/MarrowMC/clumps/pull/2))
+
+**Full Changelog**: https://github.com/MarrowMC/clumps/compare/v0.0.1...v0.0.2
+
 ## 2026-12-25 v0.0.1
 
 ### Highlights
