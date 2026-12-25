@@ -1,0 +1,3148 @@
+{
+  "version": 1,
+  "id": "01_clump_pickup_mending",
+  "title": "Clumps 210 Mixed-Value Orbs, Instant Pickup, Mending, Bottles, and Edge Cases (720p)",
+  "description": "Verifies 210 mixed-value XP orbs (1,3,7,17,37,73,149 x 30 = 8610 XP) collapse into 1 clump, instant Survival pickup with zero takeXpDelay stall, same-tick spawn anti-dupe, ExperienceOrb.award via thrown bottles, multi-slot + partial + odd-damage Mending conservation, Spectator/Creative/Dead guards, and exact-level boundaries (1395 and 550 XP).",
+  "mods": [
+    "clumps"
+  ],
+  "mc_versions": [
+    "26.4.1"
+  ],
+  "strict_input": true,
+  "strict_logs": true,
+  "max_unloaded_server_data": 0,
+  "allow_log_patterns": [
+    "Failed to fetch user properties",
+    "Failed to fetch Realms feature flags",
+    "loader_get_json: Failed to open JSON file",
+    "MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=ErrorResponse[path=/player/attributes",
+    "MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=null]",
+    "Command failed (result=0): /gamerule ",
+    "Command failed (result=0): /time set ",
+    "Command failed (result=0): /weather ",
+    "Command failed (result=0): /difficulty ",
+    "Command failed (result=0): /fill ",
+    "Command failed (result=0): /setblock ",
+    "Command failed (result=0): /tp ",
+    "Command failed (result=0): /summon ",
+    "Command failed (result=0): /kill ",
+    "Command failed (result=0): /clear ",
+    "Command failed (result=0): /gamemode ",
+    "Command failed (result=0): /xp ",
+    "Command failed (result=0): /item ",
+    "Command failed (result=0): /give ",
+    "Command failed (result=0): /execute ",
+    "Command failed (result=0): /scoreboard ",
+    "Command failed (result=0): /tellraw ",
+    "Command failed (result=0): /say ",
+    "Command failed (result=0): /data ",
+    "Command failed (result=0): /save-all",
+    "Command failed (result=0): /effect ",
+    "Command failed (result=0): /attribute ",
+    "Command failed (result=0): /advancement ",
+    "Command failed (result=0): /forceload "
+  ],
+  "seed": "0x6D6172726F77",
+  "seed_u64": 120265299357559,
+  "viewport": [
+    1280,
+    720
+  ],
+  "gui_scale": 2,
+  "env": {
+    "ALSOFT_DRIVERS": "null"
+  },
+  "options": {
+    "tutorialStep": "none",
+    "narrator": 0,
+    "soundCategory_master": 0,
+    "soundCategory_music": 0,
+    "chatVisibility": 2,
+    "guiScale": 2,
+    "overrideWidth": 1280,
+    "overrideHeight": 720,
+    "renderClouds": "false",
+    "graphicsMode": 1,
+    "bobView": false,
+    "fov": 70,
+    "gamma": 0.5,
+    "pauseOnLostFocus": false
+  },
+  "world": {
+    "name": "clumps_e2e_main",
+    "preset": "superflat",
+    "mode": "survival",
+    "cheats": true,
+    "time": 6000,
+    "weather": "clear"
+  },
+  "preamble": [
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule send_command_feedback false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule command_block_output false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule show_advancement_messages false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule advance_time false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule advance_weather false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_mobs false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_phantoms false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_wandering_traders false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_patrols false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule immediate_respawn false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/time set 6000"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/weather clear 1000000"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/difficulty peaceful"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -14 63 -6 14 63 22 minecraft:polished_deepslate"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -14 64 -6 14 74 22 minecraft:air"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -6 63 2 6 63 14 minecraft:deepslate_tiles"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -2 63 8 2 63 12 minecraft:chiseled_deepslate"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 0 63 10 minecraft:polished_blackstone"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -3 63 10 minecraft:sea_lantern"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 3 63 10 minecraft:sea_lantern"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 0 63 13 minecraft:sea_lantern"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -14 64 18 14 68 18 minecraft:deepslate_bricks"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/kill @e[type=!minecraft:player]"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/clear @p"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard objectives add clm dummy"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/xp add @p -999999 levels"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamemode survival @p"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/attribute @p minecraft:block_interaction_range base set 0"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 0.5 0 8"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/advancement grant @p only minecraft:story/shiny_gear"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.375 64.1 10.400 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.425 64.1 10.400 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.475 64.1 10.400 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.525 64.1 10.400 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.575 64.1 10.400 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.625 64.1 10.400 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.375 64.1 10.450 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.425 64.1 10.450 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.475 64.1 10.450 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.525 64.1 10.450 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.575 64.1 10.450 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.625 64.1 10.450 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.375 64.1 10.500 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.425 64.1 10.500 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.475 64.1 10.500 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.525 64.1 10.500 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.575 64.1 10.500 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.625 64.1 10.500 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.375 64.1 10.550 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.425 64.1 10.550 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.475 64.1 10.550 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.525 64.1 10.550 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.575 64.1 10.550 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.625 64.1 10.550 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.375 64.1 10.600 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.425 64.1 10.600 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.475 64.1 10.600 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.525 64.1 10.600 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.575 64.1 10.600 {Tags:[\"clm_sp\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.625 64.1 10.600 {Tags:[\"clm_sp\"]}"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "type": "wait_state",
+      "field": "client.ready",
+      "value": true,
+      "timeout_ms": 20000,
+      "poll_ms": 50
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 5000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -1 64 9 1 65 11 minecraft:barrier hollow"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill 0 64 10 0 65 10 minecraft:air"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 0 66 10 minecraft:barrier"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_sp] run summon minecraft:experience_orb ~ ~ ~ {Value:1,Count:1}"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_sp] run summon minecraft:experience_orb ~ ~ ~ {Value:3,Count:1}"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_sp] run summon minecraft:experience_orb ~ ~ ~ {Value:7,Count:1}"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_sp] run summon minecraft:experience_orb ~ ~ ~ {Value:17,Count:1}"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_sp] run summon minecraft:experience_orb ~ ~ ~ {Value:37,Count:1}"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_sp] run summon minecraft:experience_orb ~ ~ ~ {Value:73,Count:1}"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_sp] run summon minecraft:experience_orb ~ ~ ~ {Value:149,Count:1}"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 90
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 8.0 0 24"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 6
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "01_clumped_210_orbs_720p.png",
+      "phase": "test_a"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "01_clumped_210_orbs_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score a_ocnt clm run data get entity @e[type=minecraft:experience_orb,limit=1] Count"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score a_oval clm run data get entity @e[type=minecraft:experience_orb,limit=1] Value"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get a_ocnt clm"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get a_oval clm"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute if data entity @e[type=minecraft:experience_orb,limit=1] data.\"marrow:mods\".clumps run say CHECK_A_HAS_CLMP_DATA"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score A0_orbs clm if entity @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score A0_xptot clm run data get entity @a[limit=1] XpTotal"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score A0_xplv clm run data get entity @a[limit=1] XpLevel"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score A0_xpp clm run data get entity @a[limit=1] XpP 1000000"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score A0_score clm run data get entity @a[limit=1] Score"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get A0_orbs clm"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get A0_xptot clm"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get A0_xplv clm"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get A0_xpp clm"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get A0_score clm"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute if score A0_orbs clm matches 1 if score a_ocnt clm matches 210 if score a_oval clm matches 8610 run say CHECK_A_210_CLUMPED_TO_1_OK"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -1 64 9 1 66 11 minecraft:air"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "KeyW",
+        "action": "down",
+        "hold_ticks": 18
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 18
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "KeyW",
+        "action": "up"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 6
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "02_after_instant_pickup_720p.png",
+      "phase": "test_a"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "02_after_instant_pickup_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score A1_orbs clm if entity @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score A1_xptot clm run data get entity @a[limit=1] XpTotal"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score A1_xplv clm run data get entity @a[limit=1] XpLevel"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score A1_xpp clm run data get entity @a[limit=1] XpP 1000000"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score A1_score clm run data get entity @a[limit=1] Score"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get A1_orbs clm"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get A1_xptot clm"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get A1_xplv clm"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get A1_xpp clm"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get A1_score clm"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute if score A1_orbs clm matches 0 if score A1_xptot clm matches 8610 if score A1_score clm matches 8610 run say CHECK_A_210_PICKUP_EXACT_8610_OK"
+      },
+      "phase": "test_a"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/kill @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/xp add @p -999999 levels"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 0.5 0 8"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.0 0.5 {Value:17,Count:1}"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.0 0.5 {Value:37,Count:1}"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 12
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score B1_orbs clm if entity @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score B1_xptot clm run data get entity @a[limit=1] XpTotal"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score B1_xplv clm run data get entity @a[limit=1] XpLevel"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score B1_xpp clm run data get entity @a[limit=1] XpP 1000000"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score B1_score clm run data get entity @a[limit=1] Score"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get B1_orbs clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get B1_xptot clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get B1_xplv clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get B1_xpp clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get B1_score clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute if score B1_orbs clm matches 0 if score B1_xptot clm matches 54 run say CHECK_B1_SAMETICK_54_OK"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/xp add @p -999999 levels"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -1 64 9 1 65 11 minecraft:barrier hollow"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill 0 64 10 0 65 10 minecraft:air"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 0 66 10 minecraft:barrier"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_bottle 0.5 64.4 10.5 {Motion:[0.0,-0.5,0.0]}"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_bottle 0.5 64.4 10.5 {Motion:[0.0,-0.5,0.0]}"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_bottle 0.5 64.4 10.5 {Motion:[0.0,-0.5,0.0]}"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_bottle 0.5 64.4 10.5 {Motion:[0.0,-0.5,0.0]}"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_bottle 0.5 64.4 10.5 {Motion:[0.0,-0.5,0.0]}"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_bottle 0.5 64.4 10.5 {Motion:[0.0,-0.5,0.0]}"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 30
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score b_oval clm run data get entity @e[type=minecraft:experience_orb,limit=1] Value"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score b_ocnt clm run data get entity @e[type=minecraft:experience_orb,limit=1] Count"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get b_oval clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get b_ocnt clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score B2a_orbs clm if entity @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score B2a_xptot clm run data get entity @a[limit=1] XpTotal"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score B2a_xplv clm run data get entity @a[limit=1] XpLevel"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score B2a_xpp clm run data get entity @a[limit=1] XpP 1000000"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score B2a_score clm run data get entity @a[limit=1] Score"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get B2a_orbs clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get B2a_xptot clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get B2a_xplv clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get B2a_xpp clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get B2a_score clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute if score B2a_orbs clm matches 1 if score b_oval clm matches 18..66 run say CHECK_B2_BOTTLES_CLUMPED_OK"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -1 64 9 1 66 11 minecraft:air"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 10.5 0 8"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 8
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score B2b_orbs clm if entity @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score B2b_xptot clm run data get entity @a[limit=1] XpTotal"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score B2b_xplv clm run data get entity @a[limit=1] XpLevel"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score B2b_xpp clm run data get entity @a[limit=1] XpP 1000000"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score B2b_score clm run data get entity @a[limit=1] Score"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get B2b_orbs clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get B2b_xptot clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get B2b_xplv clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get B2b_xpp clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get B2b_score clm"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute if score B2b_orbs clm matches 0 if score B2b_xptot clm = b_oval clm run say CHECK_B2_BOTTLES_EXACT_OK"
+      },
+      "phase": "test_b"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/kill @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/xp add @p -999999 levels"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/clear @p"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 0.5 0 8"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p hotbar.0 with minecraft:diamond_pickaxe[minecraft:enchantments={\"minecraft:mending\":1},minecraft:damage=1000]"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p armor.chest with minecraft:diamond_chestplate[minecraft:enchantments={\"minecraft:mending\":1},minecraft:damage=300]"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p armor.feet with minecraft:diamond_boots[minecraft:enchantments={\"minecraft:mending\":1},minecraft:damage=200]"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "select_hotbar",
+        "slot": 0
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -1 64 9 1 65 11 minecraft:barrier hollow"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill 0 64 10 0 65 10 minecraft:air"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 0 66 10 minecraft:barrier"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_sp,limit=5] run summon minecraft:experience_orb ~ ~ ~ {Value:1,Count:1}"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_sp,limit=5] run summon minecraft:experience_orb ~ ~ ~ {Value:3,Count:1}"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_sp,limit=5] run summon minecraft:experience_orb ~ ~ ~ {Value:7,Count:1}"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_sp,limit=5] run summon minecraft:experience_orb ~ ~ ~ {Value:17,Count:1}"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_sp,limit=5] run summon minecraft:experience_orb ~ ~ ~ {Value:37,Count:1}"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_sp,limit=5] run summon minecraft:experience_orb ~ ~ ~ {Value:73,Count:1}"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_sp,limit=5] run summon minecraft:experience_orb ~ ~ ~ {Value:149,Count:1}"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 30
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 8.0 0 24"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 6
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "03_mending_before_720p.png",
+      "phase": "test_c"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "03_mending_before_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -1 64 9 1 66 11 minecraft:air"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "KeyW",
+        "action": "down",
+        "hold_ticks": 18
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 18
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "KeyW",
+        "action": "up"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 8
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "04_mending_after_720p.png",
+      "phase": "test_c"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "04_mending_after_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score C1_orbs clm if entity @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score C1_xptot clm run data get entity @a[limit=1] XpTotal"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score C1_xplv clm run data get entity @a[limit=1] XpLevel"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score C1_xpp clm run data get entity @a[limit=1] XpP 1000000"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score C1_score clm run data get entity @a[limit=1] Score"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get C1_orbs clm"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get C1_xptot clm"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get C1_xplv clm"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get C1_xpp clm"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get C1_score clm"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute if items entity @p hotbar.0 minecraft:diamond_pickaxe[minecraft:damage=0] if items entity @p armor.chest minecraft:diamond_chestplate[minecraft:damage=0] if items entity @p armor.feet minecraft:diamond_boots[minecraft:damage=0] if score C1_xptot clm matches 685 if score C1_orbs clm matches 0 run say CHECK_C1_MENDING_EXACT_685_OK"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/xp add @p -999999 levels"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/clear @p"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 0.5 0 8"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p hotbar.0 with minecraft:diamond_pickaxe[minecraft:enchantments={\"minecraft:mending\":1},minecraft:damage=500]"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:37,Count:2}"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:17,Count:1}"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:7,Count:1}"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:1,Count:2}"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 28
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 10.5 0 8"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 8
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score C2_orbs clm if entity @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score C2_xptot clm run data get entity @a[limit=1] XpTotal"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score C2_xplv clm run data get entity @a[limit=1] XpLevel"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score C2_xpp clm run data get entity @a[limit=1] XpP 1000000"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score C2_score clm run data get entity @a[limit=1] Score"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get C2_orbs clm"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get C2_xptot clm"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get C2_xplv clm"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get C2_xpp clm"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get C2_score clm"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute if items entity @p hotbar.0 minecraft:diamond_pickaxe[minecraft:damage=300] if score C2_xptot clm matches 0 if score C2_orbs clm matches 0 run say CHECK_C2_MENDING_PARTIAL_300_OK"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p hotbar.0 with minecraft:diamond_pickaxe[minecraft:enchantments={\"minecraft:mending\":1},minecraft:damage=5]"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:10,Count:1}"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 8
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score C3_orbs clm if entity @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score C3_xptot clm run data get entity @a[limit=1] XpTotal"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score C3_xplv clm run data get entity @a[limit=1] XpLevel"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score C3_xpp clm run data get entity @a[limit=1] XpP 1000000"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score C3_score clm run data get entity @a[limit=1] Score"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get C3_orbs clm"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get C3_xptot clm"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get C3_xplv clm"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get C3_xpp clm"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get C3_score clm"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute if items entity @p hotbar.0 minecraft:diamond_pickaxe[minecraft:damage=0] if score C3_xptot clm matches 8 if score C3_orbs clm matches 0 run say CHECK_C3_MENDING_ODD_8_OK"
+      },
+      "phase": "test_c"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/clear @p"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/xp add @p -999999 levels"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 0.5 0 8"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:37,Count:1}"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:17,Count:1}"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 28
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamemode spectator @p"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 10.5 0 8"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 10
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D1_orbs clm if entity @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D1_xptot clm run data get entity @a[limit=1] XpTotal"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D1_xplv clm run data get entity @a[limit=1] XpLevel"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D1_xpp clm run data get entity @a[limit=1] XpP 1000000"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D1_score clm run data get entity @a[limit=1] Score"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D1_orbs clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D1_xptot clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D1_xplv clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D1_xpp clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D1_score clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute if score D1_orbs clm matches 1 if score D1_xptot clm matches 0 run say CHECK_D1_SPECTATOR_IGNORED_OK"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamemode creative @p"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 10
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D2_orbs clm if entity @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D2_xptot clm run data get entity @a[limit=1] XpTotal"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D2_xplv clm run data get entity @a[limit=1] XpLevel"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D2_xpp clm run data get entity @a[limit=1] XpP 1000000"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D2_score clm run data get entity @a[limit=1] Score"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D2_orbs clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D2_xptot clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D2_xplv clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D2_xpp clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D2_score clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute if score D2_orbs clm matches 0 if score D2_xptot clm matches 54 run say CHECK_D2_CREATIVE_54_OK"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamemode survival @p"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/xp add @p -999999 levels"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 0.5 0 8"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:1237,Count:1}"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:149,Count:1}"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:7,Count:1}"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:1,Count:2}"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 28
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 10.5 0 8"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 8
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D3_orbs clm if entity @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D3_xptot clm run data get entity @a[limit=1] XpTotal"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D3_xplv clm run data get entity @a[limit=1] XpLevel"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D3_xpp clm run data get entity @a[limit=1] XpP 1000000"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D3_score clm run data get entity @a[limit=1] Score"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D3_orbs clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D3_xptot clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D3_xplv clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D3_xpp clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D3_score clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute if score D3_orbs clm matches 0 if score D3_xptot clm matches 1395 if score D3_xplv clm matches 30 run say CHECK_D3_1395_LVL30_OK"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/xp add @p -999999 levels"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 0.5 0 8"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:307,Count:1}"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:149,Count:1}"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:73,Count:1}"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:17,Count:1}"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:3,Count:1}"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 10.5 {Value:1,Count:1}"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 28
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 10.5 0 8"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 8
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D4_orbs clm if entity @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D4_xptot clm run data get entity @a[limit=1] XpTotal"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D4_xplv clm run data get entity @a[limit=1] XpLevel"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D4_xpp clm run data get entity @a[limit=1] XpP 1000000"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D4_score clm run data get entity @a[limit=1] Score"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D4_orbs clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D4_xptot clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D4_xplv clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D4_xpp clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D4_score clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute if score D4_orbs clm matches 0 if score D4_xptot clm matches 550 run say CHECK_D4_550_TOTAL_OK"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/xp add @p -999999 levels"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/forceload add 0 0"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/difficulty normal"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 5.5 0 8"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/kill @p"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D5_hp clm run data get entity @a[limit=1] Health 10"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D5_hp clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/data get entity @a[limit=1] Pos"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/kill @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:experience_orb 0.5 64.1 5.5 {Value:73,Count:1}"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 12
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D5_orbs clm if entity @e[type=minecraft:experience_orb]"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D5_xptot clm run data get entity @a[limit=1] XpTotal"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D5_xplv clm run data get entity @a[limit=1] XpLevel"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D5_xpp clm run data get entity @a[limit=1] XpP 1000000"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score D5_score clm run data get entity @a[limit=1] Score"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D5_orbs clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D5_xptot clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D5_xplv clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D5_xpp clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get D5_score clm"
+      },
+      "phase": "test_d"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute if score D5_hp clm matches 0 if score D5_orbs clm matches 1 if score D5_xptot clm matches 0 run say CHECK_D5_DEAD_IGNORED_OK"
+      },
+      "phase": "test_d"
+    }
+  ],
+  "assertions": [
+    {
+      "type": "state_eq",
+      "field": "mc_version",
+      "value": "26.4.1"
+    },
+    {
+      "type": "state_eq",
+      "field": "trap_count",
+      "value": 0
+    },
+    {
+      "type": "state_eq",
+      "field": "quarantined_count",
+      "value": 0
+    }
+  ]
+}

@@ -498,7 +498,7 @@ pub fn handle_track_start(mut store: OrbStore, snap: OrbSnapshot) -> TrackStartO
 /// and evicting the entry from `store` so memory never leaks.
 pub fn handle_track_end(mut store: OrbStore, orb_id: u64, reason: RemovalReason) -> bool needs { OrbBackend } {
     let flushed: bool = true
-    if reason == .UnloadedToChunk || reason == .UnloadedWithPlayer || reason == .ChangedDimension {
+    if reason != .Killed && reason != .Discarded {
         if store.index.lookup(orb_id) is .Some(idx) {
             if store.entries[idx].dirty {
                 flushed = persist_orb_map(orb_id, store.entries[idx].map)

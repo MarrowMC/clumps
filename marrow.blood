@@ -16,6 +16,7 @@ Mod {
         .Shutdown,
         .WorldLoad,
         .WorldSave,
+        .XpOrb,
     ]
     deps: []
 }
