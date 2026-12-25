@@ -6,8 +6,8 @@
 
 Clumps groups nearby XP orbs of **different** values into a single entity to cut lag around mob farms, smelting, mining, and Bottles o' Enchanting, and lets you pick up the entire clump in one instant touch with zero 2-tick `takeXpDelay` stall.
 
-- **Status:** `v0.0.1` pre-release (100% parity, `33/33` rows in [`PARITY.md`](./PARITY.md)).
-- **Compatibility:** Minecraft `26.4.1`, Marrow `v0.3.7+` (post-`v0.3.6` `main` `3e837b92`+, `HOOK_XP_ORB`, `SDK_SCHEMA_HASH = 0x2995F92DEA182809`).
+- **Status:** `v0.0.2` pre-release (100% parity, `33/33` rows in [`PARITY.md`](./PARITY.md)).
+- **Compatibility:** Minecraft `26.4.1`, Marrow `v0.3.8+` (verified on `v0.3.9` / `SDK_SCHEMA_HASH = 0x4300B5E946B6B30F`, with `MCAT` Mod Menu metadata and icon).
 - **Side:** Server-only (`side: .Server`). Unmodified vanilla clients can join a server running Clumps and still see scaled orb sizes and hear pickup sounds.
 - **Capabilities:** Minimal `[.WorldRead, .WorldWrite]` (no PC access, no network packets, no client hooks).
 

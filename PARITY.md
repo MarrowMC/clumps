@@ -24,7 +24,7 @@
 | 9 | Commands | 0 | 0 | 0 | None upstream. |
 | 10 | Config | 0 | 0 | 0 | None upstream. |
 | 11 | Networking | 0 custom | 0 | 0 | Relies on vanilla `SynchedEntityData` (`DATA_VALUE`) and `ClientboundTakeItemEntityPacket`. |
-| 12 | Visuals and rendering | 0 in-game (1 `icon.png` excluded) | 1 | 0 | `icon.png` excluded as Mojang-derived (see `THIRD_PARTY_NOTICES.md`). Orb size uses vanilla `ExperienceOrb.getIcon()` (`0..=10`) synced via `WorldWrite.xp_orb_set`. |
+| 12 | Visuals and rendering | 0 in-game (1 `icon.png` excluded) | 1 | 0 | Upstream `icon.png` excluded as Mojang-derived; replaced with original clean-room 64x64 RGBA `assets/clumps/icon.png` for Mod Menu (see `THIRD_PARTY_NOTICES.md`). Orb size uses vanilla `ExperienceOrb.getIcon()` (`0..=10`) synced via `WorldWrite.xp_orb_set`. |
 | 13 | Audio | 0 custom (1 vanilla event) | 1 | 0 | Vanilla `SoundEvents.EXPERIENCE_ORB_PICKUP` triggered by `WorldWrite.player_take_entity(pid, orb, 1)` before `entity_despawn`. |
 | 14 | Localization | 0 | 0 | 0 | Zero `en_us.json` or translation files upstream. |
 | 15 | Cross-mod interop / Public API | 6 API types/constants | 6 | 0 | `ClumpsConstants`, `IValueEvent`, `IRepairEvent`, `IEventHandler`/`ClumpsEvents`, `ClumpsCommon.pickupXPEvent`, `IPlatformHelper.getRepairRatio`. |
