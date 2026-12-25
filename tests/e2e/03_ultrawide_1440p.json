@@ -1,0 +1,996 @@
+{
+  "version": 1,
+  "id": "03_ultrawide_1440p",
+  "title": "Clumps 210 Mixed-Value Orbs and Mending Pickup at 3440x1440 (guiScale 3)",
+  "description": "Verifies 210 mixed-value XP orbs clumping into 1 orb and instant Survival pickup with Mending repair at 3440x1440 (guiScale 3) with zero visual defects, traps, or log errors.",
+  "mods": [
+    "clumps"
+  ],
+  "mc_versions": [
+    "26.4.1"
+  ],
+  "strict_input": true,
+  "strict_logs": true,
+  "max_unloaded_server_data": 0,
+  "allow_log_patterns": [
+    "Failed to fetch user properties",
+    "Failed to fetch Realms feature flags",
+    "loader_get_json: Failed to open JSON file",
+    "MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=ErrorResponse[path=/player/attributes",
+    "MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=null]",
+    "Command failed (result=0): /gamerule ",
+    "Command failed (result=0): /time set ",
+    "Command failed (result=0): /weather ",
+    "Command failed (result=0): /difficulty ",
+    "Command failed (result=0): /fill ",
+    "Command failed (result=0): /setblock ",
+    "Command failed (result=0): /tp ",
+    "Command failed (result=0): /summon ",
+    "Command failed (result=0): /kill ",
+    "Command failed (result=0): /clear ",
+    "Command failed (result=0): /gamemode ",
+    "Command failed (result=0): /xp ",
+    "Command failed (result=0): /item ",
+    "Command failed (result=0): /give ",
+    "Command failed (result=0): /execute ",
+    "Command failed (result=0): /scoreboard ",
+    "Command failed (result=0): /tellraw ",
+    "Command failed (result=0): /say ",
+    "Command failed (result=0): /data ",
+    "Command failed (result=0): /save-all",
+    "Command failed (result=0): /effect ",
+    "Command failed (result=0): /attribute ",
+    "Command failed (result=0): /advancement "
+  ],
+  "seed": "0x6D6172726F77",
+  "seed_u64": 120265299357559,
+  "viewport": [
+    3440,
+    1440
+  ],
+  "gui_scale": 3,
+  "env": {
+    "ALSOFT_DRIVERS": "null"
+  },
+  "options": {
+    "tutorialStep": "none",
+    "narrator": 0,
+    "soundCategory_master": 0,
+    "soundCategory_music": 0,
+    "chatVisibility": 2,
+    "guiScale": 3,
+    "overrideWidth": 3440,
+    "overrideHeight": 1440,
+    "renderClouds": "false",
+    "graphicsMode": 1,
+    "bobView": false,
+    "fov": 70,
+    "gamma": 0.5,
+    "pauseOnLostFocus": false
+  },
+  "world": {
+    "name": "clumps_uw",
+    "preset": "superflat",
+    "mode": "survival",
+    "cheats": true,
+    "time": 6000,
+    "weather": "clear"
+  },
+  "preamble": [
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule send_command_feedback false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule command_block_output false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule show_advancement_messages false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule advance_time false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule advance_weather false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_mobs false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_phantoms false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_wandering_traders false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_patrols false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule immediate_respawn false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/time set 6000"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/weather clear 1000000"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/difficulty peaceful"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -14 63 -6 14 63 22 minecraft:polished_deepslate"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -14 64 -6 14 74 22 minecraft:air"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -6 63 2 6 63 14 minecraft:deepslate_tiles"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -2 63 8 2 63 12 minecraft:chiseled_deepslate"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 0 63 10 minecraft:polished_blackstone"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -3 63 10 minecraft:sea_lantern"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 3 63 10 minecraft:sea_lantern"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 0 63 13 minecraft:sea_lantern"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -14 64 18 14 68 18 minecraft:deepslate_bricks"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/kill @e[type=!minecraft:player]"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/clear @p"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard objectives add clm dummy"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/xp add @p -999999 levels"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamemode survival @p"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/attribute @p minecraft:block_interaction_range base set 0"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 0.5 0 8"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.375 64.1 10.400 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.425 64.1 10.400 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.475 64.1 10.400 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.525 64.1 10.400 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.575 64.1 10.400 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.625 64.1 10.400 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.375 64.1 10.450 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.425 64.1 10.450 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.475 64.1 10.450 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.525 64.1 10.450 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.575 64.1 10.450 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.625 64.1 10.450 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.375 64.1 10.500 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.425 64.1 10.500 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.475 64.1 10.500 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.525 64.1 10.500 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.575 64.1 10.500 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.625 64.1 10.500 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.375 64.1 10.550 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.425 64.1 10.550 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.475 64.1 10.550 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.525 64.1 10.550 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.575 64.1 10.550 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.625 64.1 10.550 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.375 64.1 10.600 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.425 64.1 10.600 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.475 64.1 10.600 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.525 64.1 10.600 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.575 64.1 10.600 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:marker 0.625 64.1 10.600 {Tags:[\"clm_uw\"]}"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p hotbar.0 with minecraft:diamond_pickaxe[minecraft:enchantments={\"minecraft:mending\":1},minecraft:damage=1000]"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "select_hotbar",
+        "slot": 0
+      }
+    }
+  ],
+  "steps": [
+    {
+      "type": "wait_state",
+      "field": "client.ready",
+      "value": true,
+      "timeout_ms": 20000,
+      "poll_ms": 50
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 5000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -1 64 9 1 65 11 minecraft:barrier hollow"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill 0 64 10 0 65 10 minecraft:air"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 0 66 10 minecraft:barrier"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_uw] run summon minecraft:experience_orb ~ ~ ~ {Value:1,Count:1}"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_uw] run summon minecraft:experience_orb ~ ~ ~ {Value:3,Count:1}"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_uw] run summon minecraft:experience_orb ~ ~ ~ {Value:7,Count:1}"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_uw] run summon minecraft:experience_orb ~ ~ ~ {Value:17,Count:1}"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_uw] run summon minecraft:experience_orb ~ ~ ~ {Value:37,Count:1}"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_uw] run summon minecraft:experience_orb ~ ~ ~ {Value:73,Count:1}"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute at @e[tag=clm_uw] run summon minecraft:experience_orb ~ ~ ~ {Value:149,Count:1}"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 35
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/tp @p 0.5 64.0 8.0 0 24"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 6
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "08_clumped_1440p.png",
+      "phase": "uw"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "08_clumped_1440p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score UW0_orbs clm if entity @e[type=minecraft:experience_orb]"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score UW0_xptot clm run data get entity @a[limit=1] XpTotal"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score UW0_xplv clm run data get entity @a[limit=1] XpLevel"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score UW0_xpp clm run data get entity @a[limit=1] XpP 1000000"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score UW0_score clm run data get entity @a[limit=1] Score"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get UW0_orbs clm"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get UW0_xptot clm"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get UW0_xplv clm"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get UW0_xpp clm"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get UW0_score clm"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -1 64 9 1 66 11 minecraft:air"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "KeyW",
+        "action": "down",
+        "hold_ticks": 18
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 18
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "KeyW",
+        "action": "up"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 8
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "09_picked_1440p.png",
+      "phase": "uw"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "09_picked_1440p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score UW1_orbs clm if entity @e[type=minecraft:experience_orb]"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score UW1_xptot clm run data get entity @a[limit=1] XpTotal"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score UW1_xplv clm run data get entity @a[limit=1] XpLevel"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score UW1_xpp clm run data get entity @a[limit=1] XpP 1000000"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute store result score UW1_score clm run data get entity @a[limit=1] Score"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get UW1_orbs clm"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get UW1_xptot clm"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get UW1_xplv clm"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get UW1_xpp clm"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/scoreboard players get UW1_score clm"
+      },
+      "phase": "uw"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute if items entity @p hotbar.0 minecraft:diamond_pickaxe[minecraft:damage=0] if score UW1_orbs clm matches 0 if score UW1_xptot clm matches 8110 run say CHECK_UW_EXACT_8110_OK"
+      },
+      "phase": "uw"
+    }
+  ],
+  "assertions": [
+    {
+      "type": "state_eq",
+      "field": "mc_version",
+      "value": "26.4.1"
+    },
+    {
+      "type": "state_eq",
+      "field": "trap_count",
+      "value": 0
+    },
+    {
+      "type": "state_eq",
+      "field": "quarantined_count",
+      "value": 0
+    }
+  ]
+}

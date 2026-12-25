@@ -270,7 +270,7 @@ pub fn xp_needed_for_next_level(level: i32) -> i32 {
 @budget(max_heap_allocs: 0)
 pub fn merge_orb_age(age_a: i32, age_b: i32) -> i32 {
     let m: i32 = if age_a < age_b { age_a } else { age_b }
-    if m < 0i32 { 0i32 } else { m }
+    if m < 0i32 { 0i32 } else if m > 32767i32 { 32767i32 } else { m }
 }
 
 /// Axis-aligned bounding box in world-space block coordinates.

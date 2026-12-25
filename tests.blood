@@ -1674,3 +1674,351 @@ test "engine_backend_failure_rollbacks_and_non_finite_guards" {
     let over: XpTotal = xp_checked_add_u64(huge, 1u64) ?? huge
     assert orb_map_from_xp_total(over) is .None
 }
+
+// ---------------------------------------------------------------------------
+// 9. Live `on_xp_orb` / `LiveOrbBackend` `marrow.SimHost` integration tests
+// ---------------------------------------------------------------------------
+
+priv fn sim_make_xp_event(
+    kind: u8,
+    orb_id: ai.EntityId,
+    other_id: ai.EntityId,
+    flags: u32,
+    player_id: u32,
+    orb_val: i32,
+    orb_cnt: i32,
+    orb_age: i32,
+    other_val: i32,
+    other_cnt: i32,
+    other_age: i32,
+    reason: u8,
+) -> marrow.XpOrbEvent {
+    marrow.XpOrbEvent {
+        kind: kind
+        removal_reason: reason
+        flags: flags
+        dim: 0i32
+        orb_id: orb_id
+        other_orb_id: other_id
+        player_id: player_id
+        pos: marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 }
+        orb_value: orb_val
+        orb_count: orb_cnt
+        orb_age: orb_age
+        orb_health: 5i32
+        other_value: other_val
+        other_count: other_cnt
+        other_age: other_age
+        player_xp_delay: 2i32
+    }
+}
+
+priv fn sim_reset_cancel(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.event_cancelled = false
+    })
+}
+
+priv fn sim_was_cancelled(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> bool {
+    std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut st: marrow.SimState| -> bool {
+        st.event_cancelled
+    })
+}
+
+priv fn sim_spawn_xp_orb_entity(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    value: i32,
+    count: i32,
+    age: i32,
+) -> ai.EntityId {
+    let eid: ai.EntityId = marrow.sim_add_entity(
+        s,
+        "minecraft:experience_orb",
+        0i32,
+        marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 },
+        0.25f32,
+        0.5f32,
+        5.0f32,
+    )
+    marrow.sim_set_xp_orb_info(s, eid, .Some(marrow.XpOrbInfo {
+        value: value
+        count: count
+        age: age
+        health: 5i32
+    }))
+    eid
+}
+
+test "sim_host_on_xp_orb_all_5_kinds_mending_and_i2s_reload" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_entity_data_mod_id(sim, "clumps")
+    let null_id: ai.EntityId = ai.EntityId { bits: 0u64 }
+    let pid: u32 = 1u32
+    let _peid: ai.EntityId = marrow.sim_add_player(sim, pid, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+
+    // Equip 3 damaged Mending items: 100 + 60 + 40 = 200 durability (100 XP to fully repair).
+    let mend: [marrow.ItemEnchantment; 1] = [
+        marrow.ItemEnchantment { hash: std.hash.xxh64("minecraft:mending", 0u64), level: 1u32 },
+    ]
+    let pick: marrow.SimItemDetails = marrow.sim_item_details_new(1u32, 100u32, 1561u32, 0u64, 0u32, "Pick", "", mend, [], "", "", [])
+    let chest: marrow.SimItemDetails = marrow.sim_item_details_new(1u32, 60u32, 528u32, 0u64, 0u32, "Chest", "", mend, [], "", "", [])
+    let boots: marrow.SimItemDetails = marrow.sim_item_details_new(1u32, 40u32, 429u32, 0u64, 0u32, "Boots", "", mend, [], "", "", [])
+    marrow.sim_set_player_item_details(sim, pid, 0u16, move pick)
+    marrow.sim_set_player_item_details(sim, pid, 38u16, move chest)
+    marrow.sim_set_player_item_details(sim, pid, 36u16, move boots)
+
+    // Orb A: 30,000 XP (un-clumped, <= 32767). Orb B: 20,000 XP (different value!).
+    let orb_a: ai.EntityId = sim_spawn_xp_orb_entity(sim, 30000i32, 1i32, 400i32)
+    let orb_b: ai.EntityId = sim_spawn_xp_orb_entity(sim, 20000i32, 1i32, 120i32)
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+
+        // 1. TRACK_START on normal orb A (fast path, no entity_data written).
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_TRACK_START, orb_a, null_id, 0u32, 0u32,
+            30000i32, 1i32, 400i32, 0i32, 0i32, 0i32, marrow.ENTITY_REMOVAL_UNKNOWN,
+        )))
+        on_xp_orb()
+        assert marrow.sim_get_entity_data(sim, orb_a, "clumps") is .None
+
+        // 2. TRY_MERGE_SPAWN: fold 73 XP into orb A -> 30,073 XP, count = 2, age reset to 0.
+        sim_reset_cancel(sim)
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_TRY_MERGE_SPAWN, orb_a, null_id, 0u32, 0u32,
+            30000i32, 1i32, 400i32, 73i32, 1i32, 0i32, marrow.ENTITY_REMOVAL_UNKNOWN,
+        )))
+        on_xp_orb()
+        assert sim_was_cancelled(sim)
+        assert marrow.WorldRead.xp_orb_get(orb_a) == .Some(marrow.XpOrbInfo {
+            value: 30073i32, count: 2i32, age: 0i32, health: 5i32
+        })
+
+        // 3. MERGE: fold orb B (20,000, age 120) into orb A (30,073, age 500) -> 50,073 (> 32,767!), count = 3, age = 120.
+        sim_reset_cancel(sim)
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_MERGE, orb_a, orb_b, marrow.XP_ORB_FLAG_HAS_ENTITY_DATA, 0u32,
+            30073i32, 2i32, 500i32, 20000i32, 1i32, 120i32, marrow.ENTITY_REMOVAL_UNKNOWN,
+        )))
+        on_xp_orb()
+        assert sim_was_cancelled(sim)
+        assert marrow.WorldRead.xp_orb_get(orb_a) == .Some(marrow.XpOrbInfo {
+            value: 50073i32, count: 3i32, age: 120i32, health: 5i32
+        })
+        assert marrow.WorldRead.entity_get(orb_b) is .None
+
+        // 4. TRACK_END (chunk unload) + simulated save/reload with vanilla `i2s` truncation (50073 -> -15463).
+        let .Some(saved_blob) = marrow.sim_get_entity_data(sim, orb_a, "clumps") else {
+            assert false
+            return
+        }
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_TRACK_END, orb_a, null_id, marrow.XP_ORB_FLAG_HAS_ENTITY_DATA, 0u32,
+            50073i32, 3i32, 120i32, 0i32, 0i32, 0i32, marrow.ENTITY_REMOVAL_UNLOADED_TO_CHUNK,
+        )))
+        on_xp_orb()
+        on_world_save()
+        on_world_load()
+
+        let trunc_val: i32 = truncate_i32_to_i16(50073i32)
+        assert trunc_val == -15463i32
+        let orb_reloaded: ai.EntityId = sim_spawn_xp_orb_entity(sim, trunc_val, 3i32, 120i32)
+        assert marrow.sim_set_entity_data(sim, orb_reloaded, "clumps", saved_blob.view_of())
+
+        // TRACK_START restores `DATA_VALUE = 50073` before the client spawn packet!
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_TRACK_START, orb_reloaded, null_id, marrow.XP_ORB_FLAG_HAS_ENTITY_DATA, 0u32,
+            trunc_val, 3i32, 120i32, 0i32, 0i32, 0i32, marrow.ENTITY_REMOVAL_UNKNOWN,
+        )))
+        on_xp_orb()
+        assert marrow.WorldRead.xp_orb_get(orb_reloaded) == .Some(marrow.XpOrbInfo {
+            value: 50073i32, count: 3i32, age: 120i32, health: 5i32
+        })
+
+        // 5a. PICKUP rejected for dead and spectator players (orb stays alive, vanilla cancelled).
+        sim_reset_cancel(sim)
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_PICKUP, orb_reloaded, null_id,
+            marrow.XP_ORB_FLAG_HAS_ENTITY_DATA | marrow.XP_ORB_FLAG_PLAYER_ALIVE | marrow.XP_ORB_FLAG_PLAYER_SPECTATOR,
+            pid, 50073i32, 3i32, 120i32, 0i32, 0i32, 0i32, marrow.ENTITY_REMOVAL_UNKNOWN,
+        )))
+        on_xp_orb()
+        assert sim_was_cancelled(sim)
+        assert marrow.WorldRead.entity_get(orb_reloaded) is .Some(_)
+
+        sim_reset_cancel(sim)
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_PICKUP, orb_reloaded, null_id,
+            marrow.XP_ORB_FLAG_HAS_ENTITY_DATA, // PLAYER_ALIVE bit clear
+            pid, 50073i32, 3i32, 120i32, 0i32, 0i32, 0i32, marrow.ENTITY_REMOVAL_UNKNOWN,
+        )))
+        on_xp_orb()
+        assert sim_was_cancelled(sim)
+        assert marrow.WorldRead.entity_get(orb_reloaded) is .Some(_)
+        assert marrow.sim_take_events(sim).len() == 0u64
+
+        // 5b. PICKUP by alive Survival player: repairs 200 durability (100 XP), awards 49,973 XP!
+        sim_reset_cancel(sim)
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_PICKUP, orb_reloaded, null_id,
+            marrow.XP_ORB_FLAG_HAS_ENTITY_DATA | marrow.XP_ORB_FLAG_PLAYER_ALIVE,
+            pid, 50073i32, 3i32, 120i32, 0i32, 0i32, 0i32, marrow.ENTITY_REMOVAL_UNKNOWN,
+        )))
+        on_xp_orb()
+        assert sim_was_cancelled(sim)
+        assert marrow.WorldRead.entity_get(orb_reloaded) is .None
+        assert marrow.sim_player_xp_delay(sim, pid) == 0i32
+        let takes: Vec<marrow.SimTakeEvent> = marrow.sim_take_events(sim)
+        assert takes.len() == 1u64 && takes[0u64].entity == orb_reloaded && takes[0u64].amount == 1i32
+
+        let (_lv, _pr, tot): (i32, f32, i32) = marrow.WorldRead.player_xp(pid)
+        assert tot == 49973i32
+        assert (match marrow.WorldRead.player_item_details(pid, 0u16) { .Some(d) => d.damage == 0u32, .None => false })
+        assert (match marrow.WorldRead.player_item_details(pid, 38u16) { .Some(d) => d.damage == 0u32, .None => false })
+        assert (match marrow.WorldRead.player_item_details(pid, 36u16) { .Some(d) => d.damage == 0u32, .None => false })
+
+        // Cascading TRACK_END (DISCARDED) is a clean no-op.
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_TRACK_END, orb_reloaded, null_id, 0u32, 0u32,
+            50073i32, 3i32, 120i32, 0i32, 0i32, 0i32, marrow.ENTITY_REMOVAL_DISCARDED,
+        )))
+        on_xp_orb()
+        on_shutdown()
+    }
+}
+
+test "sim_host_on_xp_orb_unmirrored_guard_i32_max_and_unmerged_high_value" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_entity_data_mod_id(sim, "clumps")
+    let null_id: ai.EntityId = ai.EntityId { bits: 0u64 }
+    let pid: u32 = 1u32
+    let _peid: ai.EntityId = marrow.sim_add_player(sim, pid, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+
+    // Unmirrored orb (present in `xp.orbs`, NOT yet in `st.entities` / `MEM1`).
+    let unmirrored: ai.EntityId = ai.EntityId { bits: 0x0000_0001_0000_9999u64 }
+    marrow.sim_set_xp_orb_info(sim, unmirrored, .Some(marrow.XpOrbInfo {
+        value: 500i32, count: 1i32, age: 0i32, health: 5i32
+    }))
+
+    // Two mirrored `I32_MAX` orbs.
+    let big_a: ai.EntityId = sim_spawn_xp_orb_entity(sim, I32_MAX, 1i32, 10i32)
+    let big_b: ai.EntityId = sim_spawn_xp_orb_entity(sim, I32_MAX, 1i32, 20i32)
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+
+        // Same-tick unmirrored PICKUP is deferred (cancelled, 0 XP granted, no dupe!).
+        sim_reset_cancel(sim)
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_PICKUP, unmirrored, null_id, marrow.XP_ORB_FLAG_PLAYER_ALIVE,
+            pid, 500i32, 1i32, 0i32, 0i32, 0i32, 0i32, marrow.ENTITY_REMOVAL_UNKNOWN,
+        )))
+        on_xp_orb()
+        assert sim_was_cancelled(sim)
+        let (_lv0, _pr0, tot0): (i32, f32, i32) = marrow.WorldRead.player_xp(pid)
+        assert tot0 == 0i32
+        assert marrow.sim_take_events(sim).len() == 0u64
+
+        // Un-merged `value > 32767` orb gets persisted immediately on TRACK_START!
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_TRACK_START, big_a, null_id, 0u32, 0u32,
+            I32_MAX, 1i32, 10i32, 0i32, 0i32, 0i32, marrow.ENTITY_REMOVAL_UNKNOWN,
+        )))
+        on_xp_orb()
+        assert marrow.sim_get_entity_data(sim, big_a, "clumps") is .Some(_)
+
+        // Merging unmirrored orb into `big_a` rolls back AND still cancels vanilla merge!
+        sim_reset_cancel(sim)
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_MERGE, big_a, unmirrored,
+            marrow.XP_ORB_FLAG_HAS_ENTITY_DATA | marrow.XP_ORB_FLAG_VANILLA_CAN_MERGE, 0u32,
+            I32_MAX, 1i32, 10i32, 500i32, 1i32, 0i32, marrow.ENTITY_REMOVAL_UNKNOWN,
+        )))
+        on_xp_orb()
+        assert sim_was_cancelled(sim)
+        assert marrow.WorldRead.xp_orb_get(big_a) == .Some(marrow.XpOrbInfo {
+            value: I32_MAX, count: 1i32, age: 10i32, health: 5i32
+        })
+
+        // Merging two `I32_MAX` orbs keeps exact `{I32_MAX: 2}` in `CLMP`, saturates `DATA_VALUE` at `I32_MAX`.
+        sim_reset_cancel(sim)
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_MERGE, big_a, big_b, marrow.XP_ORB_FLAG_HAS_ENTITY_DATA, 0u32,
+            I32_MAX, 1i32, 10i32, I32_MAX, 1i32, 20i32, marrow.ENTITY_REMOVAL_UNKNOWN,
+        )))
+        on_xp_orb()
+        assert sim_was_cancelled(sim)
+        assert marrow.WorldRead.xp_orb_get(big_a) == .Some(marrow.XpOrbInfo {
+            value: I32_MAX, count: 2i32, age: 10i32, health: 5i32
+        })
+        let .Some(blob) = marrow.sim_get_entity_data(sim, big_a, "clumps") else { assert false; return }
+        assert (match decode_orb_map(blob.view_of()) {
+            .Ok(m) => orb_map_total_xp(m) == xp_from_u64(I32_MAX_U64 * 2u64),
+            .Err(_) => false,
+        })
+
+        // Picking up `{I32_MAX: 2}` saturates player XP cleanly at `I32_MAX` and despawns the orb.
+        sim_reset_cancel(sim)
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_PICKUP, big_a, null_id,
+            marrow.XP_ORB_FLAG_HAS_ENTITY_DATA | marrow.XP_ORB_FLAG_PLAYER_ALIVE,
+            pid, I32_MAX, 2i32, 10i32, 0i32, 0i32, 0i32, marrow.ENTITY_REMOVAL_UNKNOWN,
+        )))
+        on_xp_orb()
+        assert sim_was_cancelled(sim)
+        let (_lv1, _pr1, tot1): (i32, f32, i32) = marrow.WorldRead.player_xp(pid)
+        assert tot1 == I32_MAX
+        assert marrow.WorldRead.entity_get(big_a) is .None
+
+        // Spilled (>16 buckets) live pickup + `on_world_save` dirty flush + `reason=255` flush.
+        let spilled: ai.EntityId = sim_spawn_xp_orb_entity(sim, 100i32, 20i32, 0i32)
+        let sm: OrbMap = orb_map_new()
+        let k: i32 = 1i32
+        while k <= 25i32 {
+            assert orb_map_add(mut sm, k, 1u64)
+            k += 1i32
+        }
+        let sbytes: Vec<u8> = encode_orb_map(sm)
+        assert marrow.sim_set_entity_data(sim, spilled, "clumps", sbytes.view_of())
+        let pid2: u32 = 2u32
+        let _p2: ai.EntityId = marrow.sim_add_player(sim, pid2, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+        sim_reset_cancel(sim)
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_PICKUP, spilled, null_id,
+            marrow.XP_ORB_FLAG_HAS_ENTITY_DATA | marrow.XP_ORB_FLAG_PLAYER_ALIVE,
+            pid2, 325i32, 25i32, 0i32, 0i32, 0i32, 0i32, marrow.ENTITY_REMOVAL_UNKNOWN,
+        )))
+        on_xp_orb()
+        assert sim_was_cancelled(sim)
+        let (_lv2, _pr2, tot2): (i32, f32, i32) = marrow.WorldRead.player_xp(pid2)
+        assert tot2 == 325i32 // 25 * 26 / 2
+
+        // Dirty orb flushed on `on_world_save` and on `TRACK_END` with `ENTITY_REMOVAL_UNKNOWN` (255).
+        let dirty_orb: ai.EntityId = sim_spawn_xp_orb_entity(sim, 17i32, 1i32, 0i32)
+        if claim_state() is .Some(lease) {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            assert orb_store_put(mut sl[0u64].orbs, dirty_orb.bits, 0i32, orb_map_from_vanilla(17i32, 4i32), true)
+            marrow.state_release<StateAnchor>(move lease)
+        }
+        on_world_save()
+        assert marrow.sim_get_entity_data(sim, dirty_orb, "clumps") is .Some(_)
+
+        let dirty_orb2: ai.EntityId = sim_spawn_xp_orb_entity(sim, 37i32, 1i32, 0i32)
+        if claim_state() is .Some(lease) {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            assert orb_store_put(mut sl[0u64].orbs, dirty_orb2.bits, 0i32, orb_map_from_vanilla(37i32, 2i32), true)
+            marrow.state_release<StateAnchor>(move lease)
+        }
+        marrow.sim_set_xp_orb_event(sim, .Some(sim_make_xp_event(
+            marrow.XP_ORB_EV_TRACK_END, dirty_orb2, null_id, 0u32, 0u32,
+            37i32, 1i32, 0i32, 0i32, 0i32, 0i32, marrow.ENTITY_REMOVAL_UNKNOWN,
+        )))
+        on_xp_orb()
+        assert marrow.sim_get_entity_data(sim, dirty_orb2, "clumps") is .Some(_)
+
+        on_shutdown()
+    }
+}

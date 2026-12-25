@@ -1,12 +1,6 @@
 namespace clumps
 
-// Marrow SDK v3 lifecycle hooks for `clumps` (`side: .Server`).
-//
-// Live `ExperienceOrb` interception (`on_xp_orb`), orb state read/write,
-// Mending/pickup/takeXpDelay commands, and per-entity `CUSTOM_DATA` persistence
-// await Marrow core primitives `GAP-CLM-01` through `GAP-CLM-04` (see `PARITY.md`).
-// Until those land, `clumps` intentionally leaves vanilla `ExperienceOrb` entities
-// untouched rather than polling, deleting orbs, or faking Mending/XP.
+// Marrow SDK v3 lifecycle and `HOOK_XP_ORB` hooks for `clumps` (`side: .Server`).
 
 /// Initializes Clumps server state.
 pub fn on_init() needs { marrow.Core } {
@@ -15,7 +9,7 @@ pub fn on_init() needs { marrow.Core } {
     let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
     reset_world_state(mut sl[0u64])
     sl[0u64].initialized = true
-    marrow.Core.log(marrow.LogLevel.Info, "Clumps initialized (awaiting Marrow core XP orb hooks GAP-CLM-01..04)")
+    marrow.Core.log(marrow.LogLevel.Info, "Clumps initialized (server-side XP orb clumping active)")
 }
 
 /// Clears tracked orb state and drops the persistent state box on shutdown.
@@ -28,7 +22,9 @@ pub fn on_shutdown() needs { marrow.Core } {
     marrow.state_drop<StateAnchor>()
 }
 
-/// Resets world-scoped tracked orb state when a world loads.
+/// Resets the in-memory tracked orb cache when a world loads.
+/// Persisted `CLMP` v1 maps remain in each orb's `DataComponents.CUSTOM_DATA`
+/// and are reloaded on `TRACK_START` or lazily on the next orb event.
 pub fn on_world_load() needs { marrow.Core } {
     let .Some(lease) = claim_state() else { return }
     defer marrow.state_release<StateAnchor>(move lease)
@@ -38,14 +34,30 @@ pub fn on_world_load() needs { marrow.Core } {
     sl[0u64].world_load_count += 1u64
 }
 
-/// Verifies no unflushed dirty orb entries remain on world save.
-pub fn on_world_save() needs { marrow.Core } {
+/// Flushes any remaining dirty `CLMP` v1 orb entries to entity `CUSTOM_DATA` on world save.
+pub fn on_world_save() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
     let .Ready { lease } = marrow.state_try_claim<StateAnchor>() else { return }
     defer marrow.state_release<StateAnchor>(move lease)
     let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
     sl[0u64].world_save_count += 1u64
-    let dirty: u64 = orb_store_dirty_count(sl[0u64].orbs)
-    if dirty > 0u64 {
-        marrow.Core.log(marrow.LogLevel.Warn, "Clumps has $dirty unflushed dirty XP orb entries at world save")
+    if orb_store_dirty_count(sl[0u64].orbs) > 0u64 {
+        let failed: u64 = provide { LiveOrbBackend(.None) } {
+            flush_dirty_orbs(mut sl[0u64].orbs)
+        }
+        if failed > 0u64 {
+            marrow.Core.log(marrow.LogLevel.Warn, "Clumps has $failed unflushed dirty XP orb entries at world save")
+        }
+    }
+}
+
+/// Handles all 5 `HOOK_XP_ORB` server events (`TRY_MERGE_SPAWN`, `MERGE`, `PICKUP`,
+/// `TRACK_START`, and `TRACK_END`).
+pub fn on_xp_orb() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(ev) = marrow.WorldRead.xp_orb_event() else { return }
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    provide { DefaultClumpsEvents() } {
+        dispatch_xp_orb_event(mut sl[0u64].orbs, ev)
     }
 }

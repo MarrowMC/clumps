@@ -1,0 +1,505 @@
+namespace clumps
+
+// Live Marrow SDK adapter connecting `HOOK_XP_ORB` (`.XpOrb`, `on_xp_orb`) and
+// `on_world_save` to the deterministic Clumps engine (`engine.blood`).
+//
+// Uses only `.WorldRead` and `.WorldWrite` (server-side only, zero client mod):
+//   - `WorldRead.xp_orb_event` (all 5 `XP_ORB_EV_*` kinds)
+//   - `WorldRead.xp_orb_get` / `WorldWrite.xp_orb_set` (synchronous host call)
+//   - `WorldRead.entity_data_get` / `WorldWrite.entity_data_set` (synchronous,
+//     mod-scoped `DataComponents.CUSTOM_DATA` under `marrow:mods.clumps`)
+//   - `WorldWrite.player_set_xp_delay`, `player_take_entity`,
+//     `player_absorb_xp_batch`, and `entity_despawn` (strict FIFO on `server_cmd`,
+//     drained synchronously by the host after each `HOOK_XP_ORB` dispatch).
+
+/// Converts a raw `u64` entity ID into `ai.EntityId`.
+@budget(max_heap_allocs: 0)
+pub fn entity_id_from_bits(bits: u64) -> ai.EntityId {
+    ai.EntityId { bits: bits }
+}
+
+/// Maps a Marrow `ENTITY_REMOVAL_*` code to `RemovalReason`.
+@budget(max_heap_allocs: 0)
+pub fn removal_reason_from_code(code: u8) -> RemovalReason {
+    if code == marrow.ENTITY_REMOVAL_KILLED { return .Killed }
+    if code == marrow.ENTITY_REMOVAL_DISCARDED { return .Discarded }
+    if code == marrow.ENTITY_REMOVAL_UNLOADED_TO_CHUNK { return .UnloadedToChunk }
+    if code == marrow.ENTITY_REMOVAL_UNLOADED_WITH_PLAYER { return .UnloadedWithPlayer }
+    if code == marrow.ENTITY_REMOVAL_CHANGED_DIMENSION { return .ChangedDimension }
+    .Unknown
+}
+
+/// Clamps an orb age to the valid `WorldWrite.xp_orb_set` range (`0..=32767`).
+@budget(max_heap_allocs: 0)
+pub fn clamp_orb_age(age: i32) -> i32 {
+    if age < 0i32 { 0i32 } else if age > 32767i32 { 32767i32 } else { age }
+}
+
+/// Builds an `OrbSnapshot` for the primary orb of a live `marrow.XpOrbEvent`.
+@budget(max_heap_allocs: 0)
+pub fn snapshot_from_primary(ev: marrow.XpOrbEvent) -> OrbSnapshot {
+    OrbSnapshot {
+        orb_id: ev.orb_id.bits
+        dim: ev.dim
+        alive: !ai.EntityId.is_null(ev.orb_id)
+        x: ev.pos.x
+        y: ev.pos.y
+        z: ev.pos.z
+        value: ev.orb_value
+        count: ev.orb_count
+        age: ev.orb_age
+        health: ev.orb_health
+        tick_count: 0i32
+    }
+}
+
+/// Builds an `OrbSnapshot` for the secondary orb of a `MERGE` `marrow.XpOrbEvent`.
+@budget(max_heap_allocs: 0)
+pub fn snapshot_from_secondary(ev: marrow.XpOrbEvent) -> OrbSnapshot {
+    OrbSnapshot {
+        orb_id: ev.other_orb_id.bits
+        dim: ev.dim
+        alive: !ai.EntityId.is_null(ev.other_orb_id)
+        x: ev.pos.x
+        y: ev.pos.y
+        z: ev.pos.z
+        value: ev.other_value
+        count: ev.other_count
+        age: ev.other_age
+        health: ORB_DEFAULT_HEALTH
+        tick_count: 0i32
+    }
+}
+
+/// Live `OrbBackend` layer backed directly by `marrow.WorldRead` and `marrow.WorldWrite`.
+///
+/// Uses the active `XpOrbEvent` (when provided) for zero-lag snapshots of the pinned
+/// primary/secondary orbs and skips redundant `entity_data_get` upcalls when the host
+/// reports `XP_ORB_FLAG_HAS_ENTITY_DATA == 0` on the primary orb.
+pub layer LiveOrbBackend(active_ev: Option<marrow.XpOrbEvent>): OrbBackend needs { marrow.WorldRead, marrow.WorldWrite } {
+    fn player_snapshot(player_id: u32) -> Option<PlayerSnapshot> {
+        if player_id == 0u32 {
+            return .None
+        }
+        if active_ev is .Some(ev) {
+            if ev.kind == marrow.XP_ORB_EV_PICKUP && ev.player_id == player_id {
+                let alive: bool = (ev.flags & marrow.XP_ORB_FLAG_PLAYER_ALIVE) != 0u32
+                let spec: bool = (ev.flags & marrow.XP_ORB_FLAG_PLAYER_SPECTATOR) != 0u32
+                return .Some(PlayerSnapshot {
+                    player_id: player_id
+                    dim: ev.dim
+                    alive: alive
+                    health: if alive { 20.0f32 } else { 0.0f32 }
+                    game_mode: if spec { marrow.GAME_MODE_SPECTATOR } else { marrow.GAME_MODE_SURVIVAL }
+                    take_xp_delay: ev.player_xp_delay
+                })
+            }
+        }
+        let .Some(v) = marrow.WorldRead.player_vitals(player_id) else {
+            return .None
+        }
+        let alive: bool = (v.flags & marrow.PLAYER_FLAG_DEAD) == 0u32
+            && std.f32.is_finite(v.health)
+            && v.health > 0.0f32
+        .Some(PlayerSnapshot {
+            player_id: player_id
+            dim: marrow.WorldRead.player_dim(player_id)
+            alive: alive
+            health: v.health
+            game_mode: v.game_mode
+            take_xp_delay: 0i32
+        })
+    }
+
+    fn orb_snapshot(orb_id: u64) -> Option<OrbSnapshot> {
+        if orb_id == 0u64 {
+            return .None
+        }
+        if active_ev is .Some(ev) {
+            if ev.orb_id.bits == orb_id {
+                return .Some(snapshot_from_primary(ev))
+            }
+            if ev.kind == marrow.XP_ORB_EV_MERGE && ev.other_orb_id.bits == orb_id {
+                return .Some(snapshot_from_secondary(ev))
+            }
+        }
+        let eid: ai.EntityId = entity_id_from_bits(orb_id)
+        let .Some(info) = marrow.WorldRead.xp_orb_get(eid) else {
+            return .None
+        }
+        let (dim, x, y, z, alive): (i32, f64, f64, f64, bool) = match marrow.WorldRead.entity_get(eid) {
+            .Some(ei) => (ei.dim, ei.pos.x, ei.pos.y, ei.pos.z, true),
+            .None => (0i32, 0.0f64, 0.0f64, 0.0f64, true),
+        }
+        .Some(OrbSnapshot {
+            orb_id: orb_id
+            dim: dim
+            alive: alive
+            x: x
+            y: y
+            z: z
+            value: info.value
+            count: info.count
+            age: info.age
+            health: info.health
+            tick_count: 0i32
+        })
+    }
+
+    fn set_orb_state(orb_id: u64, value: i32, count: i32, age: i32) -> bool {
+        if orb_id == 0u64 {
+            return false
+        }
+        let sv: i32 = if value < 0i32 { 0i32 } else { value }
+        let sc: i32 = if count < 1i32 { 1i32 } else { count }
+        let sa: i32 = clamp_orb_age(age)
+        let mask: u32 = match active_ev {
+            .Some(ev) => if ev.kind == marrow.XP_ORB_EV_TRACK_START {
+                marrow.XP_ORB_SET_VALUE | marrow.XP_ORB_SET_COUNT
+            } else {
+                marrow.XP_ORB_SET_MASK
+            },
+            .None => marrow.XP_ORB_SET_MASK,
+        }
+        marrow.WorldWrite.xp_orb_set(entity_id_from_bits(orb_id), sv, sc, sa, mask)
+    }
+
+    fn get_orb_data(orb_id: u64, mut out: [u8]) -> i64 {
+        if orb_id == 0u64 {
+            return -2i64
+        }
+        if active_ev is .Some(ev) {
+            if ev.orb_id.bits == orb_id && (ev.flags & marrow.XP_ORB_FLAG_HAS_ENTITY_DATA) == 0u32 {
+                return -1i64
+            }
+        }
+        marrow.WorldRead.entity_data_get(entity_id_from_bits(orb_id), mut out)
+    }
+
+    fn set_orb_data(orb_id: u64, data: [u8]) -> bool {
+        if orb_id == 0u64 {
+            return false
+        }
+        marrow.WorldWrite.entity_data_set(entity_id_from_bits(orb_id), data)
+    }
+
+    fn despawn_orb(orb_id: u64) -> bool {
+        if orb_id == 0u64 {
+            return false
+        }
+        marrow.WorldWrite.entity_despawn(entity_id_from_bits(orb_id))
+    }
+
+    fn spawn_orb(dim: i32, x: f64, y: f64, z: f64, value: i32) -> Option<u64> {
+        let _ok: bool = marrow.WorldWrite.spawn_xp_orb(dim, marrow.Vec3d { x: x, y: y, z: z }, value)
+        .None
+    }
+
+    fn set_player_xp_delay(player_id: u32, ticks: i32) -> bool {
+        marrow.WorldWrite.player_set_xp_delay(player_id, ticks)
+    }
+
+    fn player_take_orb(player_id: u32, orb_id: u64, amount: i32) -> bool {
+        if orb_id == 0u64 {
+            return false
+        }
+        marrow.WorldWrite.player_take_entity(player_id, entity_id_from_bits(orb_id), amount)
+    }
+
+    fn repair_player_items_batch(_player_id: u32, value: i32, count: u64) -> BatchRepairResult {
+        // Live pickup uses `dispatch_live_pickup` + `WorldWrite.player_absorb_xp_batch`
+        // so Mending runs atomically on the JVM with real datapack `REPAIR_WITH_XP`.
+        BatchRepairResult {
+            consumed: xp_zero()
+            leftover: if value > 0i32 { xp_mul_u64(value.to_u64(), count) } else { xp_zero() }
+            durability_repaired: 0u64
+            any_damaged_remaining: false
+        }
+    }
+
+    fn award_xp_points(player_id: u32, amount: i32) -> i32 {
+        if amount <= 0i32 {
+            return 0i32
+        }
+        let empty: [marrow.XpAbsorbBucket; 0] = []
+        if marrow.WorldWrite.player_absorb_xp_batch(player_id, empty, amount.to_u64()) {
+            amount
+        } else {
+            0i32
+        }
+    }
+
+    fn query_orbs_in_box(dim: i32, area: Aabb, mut out: [u64]) -> u64 {
+        let cap: u64 = if out.len() < MAX_SCAN_CANDIDATES { out.len() } else { MAX_SCAN_CANDIDATES }
+        if cap == 0u64 {
+            return 0u64
+        }
+        let buf: [ai.EntityId; 256] = [ai.EntityId { bits: 0u64 }; 256]
+        let min_p: marrow.Vec3d = marrow.Vec3d { x: area.min_x, y: area.min_y, z: area.min_z }
+        let max_p: marrow.Vec3d = marrow.Vec3d { x: area.max_x, y: area.max_y, z: area.max_z }
+        let got: u64 = marrow.WorldRead.entity_query_box(dim, min_p, max_p, mut buf[0u64..cap]).to_u64()
+        let n: u64 = if got < cap { got } else { cap }
+        let i: u64 = 0u64
+        while i < n {
+            out[i] = buf[i].bits
+            i += 1u64
+        }
+        n
+    }
+}
+
+/// Submits `plan`'s Mending buckets and `direct_xp` via `WorldWrite.player_absorb_xp_batch`.
+/// Uses a fixed 16-bucket stack array (zero heap allocation) for all inline-sized clumps.
+priv fn submit_absorb_batch(player_id: u32, buckets: [AbsorbBucket], direct_xp: u64) -> bool needs { marrow.WorldWrite } {
+    let n: u64 = buckets.len()
+    if n == 0u64 && direct_xp == 0u64 {
+        return true
+    }
+    if n > marrow.XP_ABSORB_MAX_BUCKETS {
+        return false
+    }
+    if n <= INLINE_BUCKETS {
+        let small: [marrow.XpAbsorbBucket; 16] = [marrow.XpAbsorbBucket { value: 1i32, count: 1u64 }; 16]
+        let i: u64 = 0u64
+        while i < n {
+            small[i] = marrow.XpAbsorbBucket { value: buckets[i].value, count: buckets[i].count }
+            i += 1u64
+        }
+        return marrow.WorldWrite.player_absorb_xp_batch(player_id, small[0u64..n], direct_xp)
+    }
+    let big: Vec<marrow.XpAbsorbBucket> = Vec.with_capacity<marrow.XpAbsorbBucket>(n)
+    let i: u64 = 0u64
+    while i < n {
+        big.push(marrow.XpAbsorbBucket { value: buckets[i].value, count: buckets[i].count })
+        i += 1u64
+    }
+    marrow.WorldWrite.player_absorb_xp_batch(player_id, big.view_of(), direct_xp)
+}
+
+/// Loads `ev`'s primary `OrbMap` from `store`, falling back to `entity_data_get`
+/// (only when `XP_ORB_FLAG_HAS_ENTITY_DATA` is set) and then vanilla `(value, count)`.
+priv fn load_live_primary_map(store: OrbStore, ev: marrow.XpOrbEvent) -> OrbMap needs { marrow.WorldRead } {
+    if orb_store_get_clone(store, ev.orb_id.bits) is .Some(cached) {
+        return cached
+    }
+    if (ev.flags & marrow.XP_ORB_FLAG_HAS_ENTITY_DATA) == 0u32 {
+        return orb_map_from_vanilla(ev.orb_value, ev.orb_count)
+    }
+    let small: [u8; 204] = [0u8; 204]
+    let rc: i64 = marrow.WorldRead.entity_data_get(ev.orb_id, mut small)
+    if rc < 0i64 {
+        return orb_map_from_vanilla(ev.orb_value, ev.orb_count)
+    }
+    let total: u64 = rc.to_u64()
+    if total <= CLMP_INLINE_MAX_BYTES {
+        return match decode_orb_map_inline(small[0u64..total]) {
+            .Ok(m) => m,
+            .Err(_) => orb_map_from_vanilla(ev.orb_value, ev.orb_count),
+        }
+    }
+    if total > CLMP_MAX_BYTES {
+        return orb_map_from_vanilla(ev.orb_value, ev.orb_count)
+    }
+    let big: Vec<u8> = Vec.filled<u8>(total, 0u8)
+    let sl: [u8] = big.items.slice_mut(0u64, total)
+    let rc2: i64 = marrow.WorldRead.entity_data_get(ev.orb_id, mut sl)
+    if rc2 != rc {
+        return orb_map_from_vanilla(ev.orb_value, ev.orb_count)
+    }
+    match decode_orb_map(big.view_of()) {
+        .Ok(m) => m,
+        .Err(_) => orb_map_from_vanilla(ev.orb_value, ev.orb_count),
+    }
+}
+
+/// Persists `map` synchronously via `WorldWrite.entity_data_set` (zero-alloc when inline).
+priv fn persist_live_map(eid: ai.EntityId, map: OrbMap) -> bool needs { marrow.WorldWrite } {
+    if !orb_map_is_spilled(map) {
+        let buf: [u8; 204] = [0u8; 204]
+        let .Some(n) = encode_orb_map_into(map, mut buf) else {
+            return false
+        }
+        return marrow.WorldWrite.entity_data_set(eid, buf[0u64..n])
+    }
+    let bytes: Vec<u8> = encode_orb_map(map)
+    marrow.WorldWrite.entity_data_set(eid, bytes.view_of())
+}
+
+/// Executes a live `XP_ORB_EV_PICKUP` event using `WorldWrite.player_absorb_xp_batch`
+/// in strict FIFO order: `player_set_xp_delay(0)` -> `player_take_entity(orb, 1)` ->
+/// `player_absorb_xp_batch` -> `entity_despawn(orb)`.
+///
+/// Returns `true` when vanilla `ExperienceOrb.playerTouch` must be cancelled.
+pub fn dispatch_live_pickup(
+    mut store: OrbStore,
+    ev: marrow.XpOrbEvent,
+) -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, ClumpsEvents } {
+    if ai.EntityId.is_null(ev.orb_id) || ev.player_id == 0u32 {
+        return false
+    }
+    let alive: bool = (ev.flags & marrow.XP_ORB_FLAG_PLAYER_ALIVE) != 0u32
+    let spectator: bool = (ev.flags & marrow.XP_ORB_FLAG_PLAYER_SPECTATOR) != 0u32
+    if !alive || spectator {
+        return true
+    }
+    // `WorldWrite.entity_despawn` validates against the runtime entity mirror (`MEM1`),
+    // which is published at the tail of each server tick. If a brand-new orb is touched
+    // on its spawn tick before `MEM1` mirrors it, defer pickup by 1 tick (cancelling
+    // vanilla) so we never queue `player_absorb_xp_batch` for an orb we cannot despawn.
+    if marrow.WorldRead.entity_get(ev.orb_id) is .None {
+        return true
+    }
+
+    let map: OrbMap = load_live_primary_map(store, ev)
+    let orig_xp: XpTotal = orb_map_total_xp(map)
+    let orig_count: u64 = orb_map_total_count(map)
+
+    if ClumpsEvents.on_pickup_xp(pickup_xp_event_new(ev.player_id, ev.orb_id.bits, orig_xp, orig_count)) {
+        return true
+    }
+
+    // Queue `takeXpDelay = 0` and `take(orb, 1)` strictly BEFORE `entity_despawn(orb)`.
+    // Only discard the orb if `player_absorb_xp_batch` was accepted (never void XP on a full ring).
+    let has_repair: bool = ClumpsEvents.has_repair_listener()
+    let deferred: OrbMap = orb_map_new()
+    let has_deferred: bool = false
+
+    let absorbed: bool = if !has_repair && !orb_map_is_spilled(map) {
+        // Check `ValueEvent` once per inline bucket with zero heap allocation.
+        let n: u64 = orb_map_len(map)
+        let small: [marrow.XpAbsorbBucket; 16] = [marrow.XpAbsorbBucket { value: 1i32, count: 1u64 }; 16]
+        let out_n: u64 = 0u64
+        let i: u64 = 0u64
+        while i < n {
+            if orb_map_get(map, i) is .Some(e) {
+                let raw_v: i32 = ClumpsEvents.on_value(value_event_new(ev.player_id, e.value))
+                if raw_v > 0i32 {
+                    small[out_n] = marrow.XpAbsorbBucket { value: raw_v, count: e.count }
+                    out_n += 1u64
+                }
+            }
+            i += 1u64
+        }
+        let _d: bool = marrow.WorldWrite.player_set_xp_delay(ev.player_id, CLUMPS_TAKE_XP_DELAY)
+        let _t: bool = marrow.WorldWrite.player_take_entity(ev.player_id, ev.orb_id, 1i32)
+        if out_n == 0u64 {
+            true
+        } else {
+            marrow.WorldWrite.player_absorb_xp_batch(ev.player_id, small[0u64..out_n], 0u64)
+        }
+    } else {
+        let plan: PickupPlan = build_pickup_plan(ev.player_id, map)
+        let direct_u64: u64 = xp_to_u64(plan.direct_xp) ?? U64_MAX
+        let _d: bool = marrow.WorldWrite.player_set_xp_delay(ev.player_id, CLUMPS_TAKE_XP_DELAY)
+        let _t: bool = marrow.WorldWrite.player_take_entity(ev.player_id, ev.orb_id, 1i32)
+        let ok: bool = submit_absorb_batch(ev.player_id, plan.mending_buckets.view_of(), direct_u64)
+        if ok && !orb_map_is_empty(plan.deferred) {
+            deferred = move plan.deferred
+            has_deferred = true
+        }
+        ok
+    }
+
+    if !absorbed {
+        // Command ring rejected `player_absorb_xp_batch`; keep the orb completely intact.
+        marrow.Core.log(marrow.LogLevel.Warn, "Clumps: player_absorb_xp_batch rejected; keeping XP orb intact")
+        return true
+    }
+
+    if has_deferred {
+        let res: ResolvedOrb = orb_map_resolve(deferred)
+        let saved: bool = persist_live_map(ev.orb_id, deferred)
+        let _st: bool = marrow.WorldWrite.xp_orb_set(
+            ev.orb_id,
+            res.display_value,
+            res.display_count,
+            0i32,
+            marrow.XP_ORB_SET_VALUE | marrow.XP_ORB_SET_COUNT,
+        )
+        let _put: bool = orb_store_put(mut store, ev.orb_id.bits, ev.dim, move deferred, !saved)
+        return true
+    }
+
+    if marrow.WorldWrite.entity_despawn(ev.orb_id) {
+        let _rem: bool = orb_store_remove(mut store, ev.orb_id.bits)
+    } else {
+        // Defense-in-depth against double-pickup if `entity_despawn` ever fails after
+        // `player_absorb_xp_batch` was queued: synchronously zero out the orb's stored
+        // XP map and expire its age so it can never award XP a second time.
+        let empty: OrbMap = orb_map_new()
+        let saved: bool = persist_live_map(ev.orb_id, empty)
+        let _st: bool = marrow.WorldWrite.xp_orb_set(
+            ev.orb_id,
+            0i32,
+            1i32,
+            ORB_LIFETIME_TICKS,
+            marrow.XP_ORB_SET_MASK,
+        )
+        let _put: bool = orb_store_put(mut store, ev.orb_id.bits, ev.dim, move empty, !saved)
+        marrow.Core.log(marrow.LogLevel.Warn, "Clumps: entity_despawn returned false on pickup; zeroed orb to prevent dupe")
+    }
+    true
+}
+
+/// Dispatches one live `marrow.XpOrbEvent` across all 5 `XP_ORB_EV_*` kinds.
+/// Calls `marrow.Core.cancel_event()` whenever vanilla's handler must be skipped.
+pub fn dispatch_xp_orb_event(
+    mut store: OrbStore,
+    ev: marrow.XpOrbEvent,
+) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, ClumpsEvents } {
+    if ev.kind == marrow.XP_ORB_EV_TRACK_START {
+        let snap: OrbSnapshot = snapshot_from_primary(ev)
+        let has_data: bool = (ev.flags & marrow.XP_ORB_FLAG_HAS_ENTITY_DATA) != 0u32
+        if !has_data && snap.value <= 32767i32 {
+            // Fast path: un-clumped vanilla orb within signed 16-bit `Value` range.
+            let _rem: bool = orb_store_remove(mut store, snap.orb_id)
+            return
+        }
+        let ts: TrackStartOutcome = provide { LiveOrbBackend(.Some(ev)) } {
+            handle_track_start(mut store, snap)
+        }
+        if ts.corrupt_data {
+            marrow.Core.log(marrow.LogLevel.Warn, "Clumps: ignored corrupt CLMP entity data on XP orb load")
+        }
+        return
+    }
+
+    if ev.kind == marrow.XP_ORB_EV_TRACK_END {
+        let reason: RemovalReason = removal_reason_from_code(ev.removal_reason)
+        let flushed: bool = provide { LiveOrbBackend(.Some(ev)) } {
+            handle_track_end(mut store, ev.orb_id.bits, reason)
+        }
+        if !flushed {
+            marrow.Core.log(marrow.LogLevel.Warn, "Clumps: failed to flush dirty XP orb data on unload")
+        }
+        return
+    }
+
+    if ev.kind == marrow.XP_ORB_EV_TRY_MERGE_SPAWN {
+        let cnt: u64 = if ev.other_count > 0i32 { ev.other_count.to_u64() } else { 1u64 }
+        let merged: bool = provide { LiveOrbBackend(.Some(ev)) } {
+            handle_try_merge_into(mut store, ev.orb_id.bits, ev.dim, ev.other_value, cnt)
+        }
+        if merged {
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+
+    if ev.kind == marrow.XP_ORB_EV_MERGE {
+        let _outcome: MergeOutcome = provide { LiveOrbBackend(.Some(ev)) } {
+            handle_merge(mut store, ev.orb_id.bits, ev.other_orb_id.bits)
+        }
+        // Always cancel vanilla `ExperienceOrb.merge` while Clumps is active so a
+        // rejected/deferred merge (e.g. capacity limit or unmirrored same-tick orb)
+        // can never let vanilla fold two clumped orbs and drop `other`'s value map.
+        marrow.Core.cancel_event()
+        return
+    }
+
+    if ev.kind == marrow.XP_ORB_EV_PICKUP {
+        if dispatch_live_pickup(mut store, ev) {
+            marrow.Core.cancel_event()
+        }
+    }
+}
